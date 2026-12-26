@@ -9,7 +9,7 @@ use std::{
     sync::Mutex,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Capabilities {
     pub browser: bool,
     pub editing: bool,
@@ -74,7 +74,7 @@ fn shell_description(workspace: &Path, path: &OsStr) -> String {
 
 type CachedShellDescription = (OsString, Option<PathBuf>, String);
 
-fn cached_shell_description(workspace: &Path) -> String {
+pub(super) fn cached_shell_description(workspace: &Path) -> String {
     static CACHE: Mutex<Option<CachedShellDescription>> = Mutex::new(None);
     let Some(path) = env::var_os("PATH") else {
         return String::from("Execute a shell command.");
@@ -97,7 +97,7 @@ fn cached_shell_description(workspace: &Path) -> String {
     description
 }
 
-pub(super) fn definitions(capabilities: Capabilities, workspace: &Path) -> Vec<Tool> {
+pub(super) fn definitions(capabilities: Capabilities, shell: String) -> Vec<Tool> {
     let command_result = json!({"type":"object","properties":{
         "chunk_id":{"type":"string"},
         "wall_time_seconds":{"type":"number"},
@@ -114,7 +114,7 @@ pub(super) fn definitions(capabilities: Capabilities, workspace: &Path) -> Vec<T
     let mut tools = vec![
         Tool {
             name: "exec_command",
-            description: cached_shell_description(workspace).into(),
+            description: shell.into(),
             input_schema: json!({"type":"object","properties":{
                 "cmd":{"type":"string","description":"Shell command to execute."},
                 "workdir":{"type":"string","description":"Working directory; defaults to the workspace."},

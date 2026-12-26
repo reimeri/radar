@@ -17,7 +17,7 @@ use iced::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     rc::Rc,
 };
@@ -52,8 +52,9 @@ pub fn visit_leaves(items: &[Item], f: &mut impl FnMut(&Item)) {
     }
 }
 
-fn fence_width_lines(code: &str, count: usize) -> Option<Vec<usize>> {
+fn fence_width_lines(code: &str, count: usize, plain: bool) -> Option<Vec<usize>> {
     let mut widths = Vec::new();
+    let mut seen = HashSet::new();
     let mut widest = BTreeMap::<usize, (usize, usize)>::new();
     let mut n = 0;
     for (i, line) in code.lines().enumerate() {
@@ -71,7 +72,9 @@ fn fence_width_lines(code: &str, count: usize) -> Option<Vec<usize>> {
             {
                 return None;
             }
-            widths.push(i);
+            if !plain || seen.insert(line) {
+                widths.push(i);
+            }
         }
         if widest.len() + widths.len() > MIN_ITEMS {
             return None;
@@ -137,9 +140,14 @@ impl Window {
         window.list.replace_tail(
             from,
             items[from..].iter().enumerate().map(|(j, item)| {
-                if let Item::CodeBlock { code, lines, .. } = item
+                if let Item::CodeBlock {
+                    code,
+                    lines,
+                    language,
+                    ..
+                } = item
                     && lines.len() >= MIN_ITEMS
-                    && let Some(widths) = fence_width_lines(code, lines.len())
+                    && let Some(widths) = fence_width_lines(code, lines.len(), language.is_none())
                 {
                     window.fences.insert(from + j, widths);
                 }
@@ -854,6 +862,17 @@ fn wrapped_prefix(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_unicode_separators_keep_plain_logs_windowed() {
+        let log: String = (0..=MIN_ITEMS)
+            .map(|i| format!("── request trace ──\nGET /items/{i} 200\n"))
+            .collect();
+        let content = markdown::Content::parse(&format!("```\n{log}```"));
+        let mut window = None;
+        Window::sync(&mut window, content.items(), 0, 14.);
+        assert!(window.unwrap().is_windowed_fence(0));
+    }
 
     #[test]
     fn streamed_suffix_and_late_reference_report_the_first_reparsed_item() {

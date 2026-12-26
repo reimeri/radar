@@ -762,6 +762,15 @@ fn global_policies() -> impl Iterator<Item = PathBuf> {
         [home.join(".gitconfig"), home.join(".config/git/ignore")]
     })
 }
+fn git_dir(root: &Path) -> Option<PathBuf> {
+    let git = root.join(".git");
+    if git.is_dir() {
+        return Some(git);
+    }
+    let text = fs::read_to_string(git).ok()?;
+    Some(root.join(text.trim().strip_prefix("gitdir: ")?))
+}
+
 #[derive(Default)]
 struct WatchPaths {
     paths: HashSet<PathBuf>,
@@ -783,19 +792,14 @@ impl WatchPaths {
     }
     fn add_policy_paths(&mut self, root: &Path) {
         self.add(root.to_path_buf());
-        let git = root.join(".git");
-        if git.is_dir() {
-            self.add(git.clone());
-            self.add(git.join("info"));
-        } else if let Ok(text) = fs::read_to_string(git)
-            && let Some(dir) = text.trim().strip_prefix("gitdir: ")
-        {
-            let dir = root.join(dir);
+        if let Some(dir) = git_dir(root) {
             self.add(dir.clone());
             if let Ok(common) = fs::read_to_string(dir.join("commondir")) {
                 let common = dir.join(common.trim());
                 self.add(common.clone());
                 self.add(common.join("info"));
+            } else {
+                self.add(dir.join("info"));
             }
         }
         for parent in root.ancestors().skip(1) {
@@ -945,36 +949,45 @@ fn watches_unchanged(
     })
 }
 
+fn relevant_event(event: &notify::Event, root: &Path, policies: &[PathBuf]) -> bool {
+    use notify::{EventKind, event::ModifyKind};
+    if event.need_rescan() {
+        return true;
+    }
+    match (event.kind, event.paths.as_slice()) {
+        (EventKind::Access(_), _) => false,
+        (EventKind::Create(_) | EventKind::Remove(_), [path]) if path.ends_with("index.lock") => {
+            git_dir(root).as_deref() != path.parent()
+        }
+        (EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)), paths) => {
+            paths.iter().any(|p| {
+                policies.contains(p)
+                    || p.file_name().is_some_and(|n| {
+                        [
+                            ".gitignore",
+                            ".ignore",
+                            ".rgignore",
+                            "index",
+                            "exclude",
+                            "config",
+                            "commondir",
+                        ]
+                        .iter()
+                        .any(|s| n == *s)
+                    })
+            })
+        }
+        _ => true,
+    }
+}
+
 fn discovery_worker(shared: Arc<Shared>, root: PathBuf, cache: PathBuf, reconcile: Duration) {
     let weak = Arc::downgrade(&shared);
     let policies: Vec<_> = global_policies().collect();
+    let workspace = root.clone();
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let relevant = match event {
-            Ok(event) => {
-                !matches!(event.kind, notify::EventKind::Access(_))
-                    && (!matches!(
-                        event.kind,
-                        notify::EventKind::Modify(
-                            notify::event::ModifyKind::Data(_)
-                                | notify::event::ModifyKind::Metadata(_)
-                        )
-                    ) || event.paths.iter().any(|p| {
-                        policies.contains(p)
-                            || p.file_name().is_some_and(|n| {
-                                [
-                                    ".gitignore",
-                                    ".ignore",
-                                    ".rgignore",
-                                    "index",
-                                    "exclude",
-                                    "config",
-                                    "commondir",
-                                ]
-                                .iter()
-                                .any(|s| n == *s)
-                            })
-                    }))
-            }
+            Ok(event) => relevant_event(&event, &workspace, &policies),
             Err(_) => true,
         };
         if relevant && let Some(shared) = weak.upgrade() {
@@ -1164,6 +1177,44 @@ mod tests {
         check: impl Fn(&Response) -> bool,
     ) -> Response {
         rx.wait_for(check).await.unwrap().clone()
+    }
+
+    #[test]
+    fn git_index_lock_churn_is_not_an_index_change() {
+        use notify::{
+            Event, EventKind,
+            event::{CreateKind, Flag, ModifyKind, RemoveKind, RenameMode},
+        };
+
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let git = root.join(".git");
+        fs::create_dir(&git).unwrap();
+        let linked = root.join("linked");
+        fs::create_dir(&linked).unwrap();
+        fs::write(linked.join(".git"), "gitdir: ../.git/worktrees/linked\n").unwrap();
+
+        for (root, dir) in [
+            (root, git),
+            (linked.as_path(), linked.join("../.git/worktrees/linked")),
+        ] {
+            let lock = dir.join("index.lock");
+            let relevant = |event| relevant_event(&event, root, &[]);
+            for kind in [
+                EventKind::Create(CreateKind::File),
+                EventKind::Remove(RemoveKind::File),
+            ] {
+                let event = Event::new(kind).add_path(lock.clone());
+                assert!(!relevant(event.clone()));
+                assert!(relevant(event.set_flag(Flag::Rescan)));
+                assert!(relevant(Event::new(kind).add_path(root.join("index.lock"))));
+            }
+            assert!(relevant(
+                Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                    .add_path(lock)
+                    .add_path(dir.join("index"))
+            ));
+        }
     }
 
     #[test]

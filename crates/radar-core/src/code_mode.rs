@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     thread,
     time::Duration,
 };
@@ -36,12 +36,42 @@ pub enum ToolStop {
 use catalog::Capabilities;
 
 pub fn tools(child: bool, workspace: &std::path::Path) -> Value {
-    let definitions = catalog::definitions(Capabilities::conversation(child), workspace);
+    tool_catalog(Capabilities::conversation(child), workspace)
+        .request
+        .clone()
+}
+
+struct ToolCatalog {
+    shell: String,
+    request: Value,
+    definitions: String,
+    names: Vec<&'static str>,
+}
+
+fn tool_catalog(capabilities: Capabilities, workspace: &std::path::Path) -> Arc<ToolCatalog> {
+    static CACHE: LazyLock<Mutex<HashMap<Capabilities, Arc<ToolCatalog>>>> =
+        LazyLock::new(Mutex::default);
+    let shell = catalog::cached_shell_description(workspace);
+    let mut cache = CACHE.lock().expect("tool catalog cache");
+    if let Some(catalog) = cache.get(&capabilities)
+        && catalog.shell == shell
+    {
+        return catalog.clone();
+    }
+    let definitions = catalog::definitions(capabilities, shell.clone());
     let description = catalog::description(DESCRIPTION, &definitions);
-    json!([
+    let request = json!([
         {"type":"custom","name":"exec","description":description,"format":{"type":"grammar","syntax":"lark","definition":GRAMMAR}},
         {"type":"function","name":"wait","description":"Retrieve new output from a running exec cell or terminate it.","strict":false,"parameters":{"type":"object","properties":{"cell_id":{"type":"string","description":"Identifier of the running exec cell."},"yield_time_ms":{"type":"number","description":"Wait before yielding more output. Defaults to 10000 ms."},"max_tokens":{"type":"number","description":"Output token budget for this wait call. Defaults to 10000 tokens."},"terminate":{"type":"boolean","description":"True stops the running exec cell; false or omitted waits for output."}},"required":["cell_id"],"additionalProperties":false}}
-    ])
+    ]);
+    let catalog = Arc::new(ToolCatalog {
+        shell,
+        request,
+        definitions: serde_json::to_string(&definitions).expect("serializable tool schemas"),
+        names: definitions.iter().map(|tool| tool.name).collect(),
+    });
+    cache.insert(capabilities, catalog.clone());
+    catalog
 }
 const DESCRIPTION: &str = r#"Run JavaScript tool calls in a fresh async QuickJS module; no Node, filesystem, network or console APIs.
 Only emitted output is returned. Await tool calls; unawaited work ends with the cell. Independent calls can use Promise.all.
@@ -693,7 +723,7 @@ fn run_cell(
                 }),
             )
             .map_err(js_error)?;
-        let definitions = catalog::definitions(Capabilities {
+        let catalog = tool_catalog(Capabilities {
             browser: browser.is_some() && images.is_some(),
             editing,
             delegation: delegation.is_some(),
@@ -703,7 +733,7 @@ fn run_cell(
             image_generation: images.as_ref().is_some_and(|i| i.generation),
             sound: sound.is_some(),
         }, shell.cwd());
-        ctx.globals().set("__tools", serde_json::to_string(&definitions)?).map_err(js_error)?;
+        ctx.globals().set("__tools", catalog.definitions.as_str()).map_err(js_error)?;
         let stop = cell.cancel.clone();
         let cancellation = stop.child_token();
         let _end_native = cancellation.clone().drop_guard();
@@ -714,7 +744,7 @@ fn run_cell(
                 Function::new(
                     ctx.clone(),
                     move |name: String, args: String| -> rquickjs::Result<String> {
-                        if !definitions.iter().any(|tool| tool.name == name) {
+                        if !catalog.names.contains(&name.as_str()) {
                             return Err(rquickjs::Error::new_from_js_message(
                                 "name",
                                 "tool",
