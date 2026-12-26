@@ -116,7 +116,7 @@ async fn pending_picker_stays_hidden_and_escape_cancels_the_open() {
 }
 
 #[tokio::test]
-async fn footer_selects_without_git_changes_and_quick_create_can_retry_only_the_handoff() {
+async fn footer_selects_without_git_changes_and_quick_create_preserves_draft() {
     let mut app = app();
     let dir = repo_fixture();
     let main = dir.path();
@@ -181,14 +181,9 @@ async fn footer_selects_without_git_changes_and_quick_create_can_retry_only_the_
             .count(),
         3
     );
-    assert_eq!(
-        store.load_new_draft().unwrap().message,
-        "compare the labels"
-    );
-    assert_eq!(
-        store.load_new_draft().unwrap().project.as_ref(),
-        Some(&path)
-    );
+    let draft = store.load_new_draft().unwrap();
+    assert_eq!(draft.message, "compare the labels");
+    assert_eq!(draft.project.as_ref(), Some(&path));
 
     app.catalog = store.load().unwrap().0;
     assert_eq!(app.catalog.project_origin(&path), ext.as_path());
@@ -285,6 +280,8 @@ async fn removing_an_idle_checkout_keeps_the_chat_readable_but_prevents_send() {
     assert!(!path.exists());
     dispatch(&mut app, Message::Select(id.clone())).await;
     assert_eq!(app.editor.text(), "keep this draft");
+    assert!(chat_text(&app).contains("Saved transcript"));
+    assert!(app.error.is_none());
     send_current(&mut app).await;
     assert!(app.error.is_some());
     let saved = store.load_session(&id).unwrap();
@@ -340,12 +337,7 @@ async fn picker_pins_main_and_scrolls_four_rows_in_creation_not_commit_order() {
     let mut bounds = UiBounds::default();
     ui.operate(&renderer, &mut bounds);
     let bounds_of = |name: &str| bounds.label(name);
-    let scroll = bounds
-        .scrolls
-        .iter()
-        .find(|(id, _)| *id == iced::advanced::widget::Id::new("worktree-options"))
-        .unwrap()
-        .1;
+    let scroll = bounds.scroll("worktree-options");
     assert!(bounds_of("main").center_y() < scroll.y);
     let ordered: Vec<_> = names.iter().rev().copied().collect();
     for pair in ordered.windows(2) {

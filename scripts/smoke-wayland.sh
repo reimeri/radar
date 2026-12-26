@@ -20,7 +20,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 export XDG_RUNTIME_DIR="$runtime"
 export WAYLAND_DISPLAY=radar-smoke
-export ICED_BACKEND=wgpu
 unset DISPLAY WAYLAND_SOCKET
 
 if ! timeout --kill-after=5s 90s weston --backend=headless --renderer=pixman --shell=kiosk "${output_args[@]}" \

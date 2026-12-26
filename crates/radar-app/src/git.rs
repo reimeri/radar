@@ -438,8 +438,10 @@ fn count_lines(file: &std::fs::File, expired: impl Fn() -> bool) -> std::io::Res
 mod tests {
     use super::*;
 
-    fn command(path: &Path, args: &[&str]) {
-        let output = std::process::Command::new("git")
+    pub(super) fn git_output(path: &Path, args: &[&str]) -> Output {
+        std::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .args([
                 "-c",
                 "user.name=Fixture",
@@ -451,7 +453,11 @@ mod tests {
             .args(args)
             .current_dir(path)
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    pub(super) fn command(path: &Path, args: &[&str]) {
+        let output = git_output(path, args);
         assert!(
             output.status.success(),
             "{}",
@@ -516,9 +522,13 @@ mod tests {
             other => panic!("Expected Git changes, got {other:?}"),
         }
         command(root, &["checkout", "--detach", "-f", "HEAD"]);
-        assert!(
-            matches!(info(root.to_owned(), Arc::default()).await, Some(Info::Changes { branch, .. }) if branch.ends_with(" (detached)"))
-        );
+        let head = successful(git(root, &["log", "-1", "--format=%h"]).await.unwrap()).unwrap();
+        let head = std::str::from_utf8(&head).unwrap().trim();
+        assert!(!head.is_empty());
+        let Some(Info::Changes { branch, .. }) = info(root.to_owned(), Arc::default()).await else {
+            panic!("expected detached Git changes")
+        };
+        assert!(branch.split_whitespace().any(|token| token == head));
     }
 
     #[tokio::test]
@@ -537,19 +547,21 @@ mod tests {
                 panic!("{info:?}")
             };
             let files = files.unwrap();
-            if let Some(row) = files.entries.get(Path::new("tracked")) {
+            let row = files.entries.get(Path::new("tracked"));
+            if let Some(row) = row {
                 assert_eq!((row.added, row.removed), (added, removed));
             }
-            (added, removed)
+            (added, removed, row.map(|row| row.status))
         };
         std::fs::write(&file, "one\ntwo\n").unwrap();
-        assert_eq!(refresh().await, (2, 1));
+        use changes::Status::{Modified, Recreated};
+        assert_eq!(refresh().await, (2, 1, Some(Modified)));
         let mut watcher = inotify::Inotify::init().unwrap();
         watcher
             .watches()
             .add(&file, inotify::WatchMask::ACCESS)
             .unwrap();
-        assert_eq!(refresh().await, (2, 1));
+        assert_eq!(refresh().await, (2, 1, Some(Modified)));
         assert!(
             matches!(watcher.read_events(&mut [0; 1024]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
             "unchanged dirty content was reread"
@@ -558,9 +570,9 @@ mod tests {
         std::fs::create_dir_all(root.join(".git/info")).unwrap();
         let attributes = root.join(".git/info/attributes");
         std::fs::write(&attributes, "tracked -diff\n").unwrap();
-        assert_eq!(refresh().await, (0, 0));
+        assert_eq!(refresh().await, (0, 0, Some(Modified)));
         std::fs::remove_file(attributes).unwrap();
-        assert_eq!(refresh().await, (2, 1));
+        assert_eq!(refresh().await, (2, 1, Some(Modified)));
 
         let modified = file.metadata().unwrap().modified().unwrap();
         std::fs::write(&file, "1234567\n").unwrap();
@@ -568,14 +580,14 @@ mod tests {
             .unwrap()
             .set_modified(modified)
             .unwrap();
-        assert_eq!(refresh().await, (1, 1));
+        assert_eq!(refresh().await, (1, 1, Some(Modified)));
         command(root, &["add", "tracked"]);
         command(root, &["commit", "-m", "edited"]);
-        assert_eq!(refresh().await, (0, 0));
+        assert_eq!(refresh().await, (0, 0, None));
         command(root, &["switch", "-c", "older", "HEAD~"]);
-        assert_eq!(refresh().await, (0, 0));
+        assert_eq!(refresh().await, (0, 0, None));
         command(root, &["rm", "--cached", "tracked"]);
-        assert_eq!(refresh().await, (1, 1));
+        assert_eq!(refresh().await, (1, 1, Some(Recreated)));
     }
 
     #[tokio::test]
@@ -663,7 +675,6 @@ mod tests {
             &status,
             Info::Changes { branch, added: 0, removed: 0, unreadable: 0 } if branch == "main"
         ));
-        assert_eq!(status.to_string(), "main");
 
         assert!(matches!(
             info(dir.path().join("missing"), Arc::default()).await,

@@ -671,14 +671,7 @@ async fn image_paste_preserves_tail_following_and_scrolled_up_position() {
         assert_eq!(app.auto_scroll, following);
         let (_, (before_label, _)) = visible_text(&app, &mut renderer, &mut cache, size);
 
-        let _ = app.update(Message::Paste);
-        dispatch(
-            &mut app,
-            Message::AttachmentLoaded(Ok(crate::attachments::Input::Attachment(
-                radar_core::chat_attachment::ChatAttachment::Image(image.clone()),
-            ))),
-        )
-        .await;
+        paste_image(&mut app, &image).await;
         settle(&mut app, &mut renderer, &mut cache, size, None).await;
         assert!(
             app.transcript.viewport >= full_height,
@@ -806,6 +799,16 @@ async fn find_refresh_keeps_the_selection_without_scrolling_back() {
         !app.auto_scroll,
         "revealing the older match should pause following"
     );
+    let active = |app: &App| {
+        app.find
+            .as_ref()
+            .unwrap()
+            .paint(0, &app.current().unwrap().entries[0])
+            .active
+            .unwrap()
+    };
+    let original = active(&app);
+    assert_eq!((original.block, original.start, original.end), (0, 6, 11));
 
     settle(&mut app, &mut renderer, &mut cache, size, Some(1.)).await;
     append_text(
@@ -821,15 +824,19 @@ async fn find_refresh_keeps_the_selection_without_scrolling_back() {
     let mut viewport = Viewport::default();
     ui.operate(&renderer, &mut bounds);
     ui.operate(&renderer, &mut viewport);
-    assert!(
-        bounds.labels.iter().any(|(s, _)| s == "1 of 2"),
-        "Find should count the new match but keep the old selection"
-    );
+    assert_eq!(active(&app), original);
     let tail = bounds.label("New match.").center() - iced::Vector::new(0., viewport.dy);
     assert!(
         viewport.bounds.contains(tail),
         "updating matches must not pull the reader back"
     );
+    drop(ui);
+    dispatch(&mut app, Message::Find(find::Action::Step(false))).await;
+    let next = active(&app);
+    assert!(next.block > original.block);
+    assert_eq!((next.start, next.end), (4, 9));
+    dispatch(&mut app, Message::Find(find::Action::Step(false))).await;
+    assert_eq!(active(&app), original);
 }
 
 #[tokio::test]

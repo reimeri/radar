@@ -279,6 +279,7 @@ pub fn selection_motion(event: &Event) -> bool {
     )
 }
 
+#[derive(Clone)]
 pub struct Block {
     pub text: String,
     pub separator: &'static str,
@@ -1558,21 +1559,23 @@ mod tests {
         );
     }
 
-    fn copied(selection: &Shared, viewer: &Viewer<'_>) -> String {
+    fn copied_text(selection: &Shared, text: &str) -> String {
         copy_blocks(
             &selection.borrow(),
             [(
-                viewer.entry,
-                viewer
-                    .blocks
-                    .borrow()
-                    .iter()
-                    .map(|b| Block {
-                        text: b.text.clone(),
-                        separator: b.separator,
-                    })
-                    .collect(),
+                0,
+                vec![Block {
+                    text: text.into(),
+                    separator: "",
+                }],
             )],
+        )
+    }
+
+    fn copied(selection: &Shared, viewer: &Viewer<'_>) -> String {
+        copy_blocks(
+            &selection.borrow(),
+            [(viewer.entry, viewer.blocks.borrow().clone())],
         )
     }
 
@@ -1648,18 +1651,7 @@ mod tests {
             let rect = bounds.0[0].1;
             heights.push(rect.height);
 
-            let copy = || {
-                copy_blocks(
-                    &selection.borrow(),
-                    [(
-                        0,
-                        vec![Block {
-                            text: value.into(),
-                            separator: "",
-                        }],
-                    )],
-                )
-            };
+            let copy = || copied_text(&selection, value);
 
             if value.is_empty() {
                 let at = Point::new(rect.x + 1., rect.y + 4.);
@@ -1906,19 +1898,7 @@ mod tests {
             selection.borrow_mut().clear();
             let at = Point::new(bounds.x + x * cell, bounds.center_y());
             clicks(&mut ui, &mut renderer, at, 2, false);
-            assert_eq!(
-                copy_blocks(
-                    &selection.borrow(),
-                    [(
-                        0,
-                        vec![Block {
-                            text: "a bc.".into(),
-                            separator: ""
-                        }]
-                    )]
-                ),
-                expected
-            );
+            assert_eq!(copied_text(&selection, "a bc."), expected);
         }
         selection.borrow_mut().clear();
         let at = Point::new(bounds.x + 2.49 * cell, bounds.center_y());
@@ -1927,19 +1907,7 @@ mod tests {
         send(&mut ui, &mut renderer, motion(jitter), jitter);
         send(&mut ui, &mut renderer, release(), jitter);
         clicks(&mut ui, &mut renderer, jitter, 1, false);
-        assert_eq!(
-            copy_blocks(
-                &selection.borrow(),
-                [(
-                    0,
-                    vec![Block {
-                        text: "a bc.".into(),
-                        separator: ""
-                    }]
-                )]
-            ),
-            "a bc."
-        );
+        assert_eq!(copied_text(&selection, "a bc."), "a bc.");
         drop(ui);
         let text = "אבג דהו";
         let mut ui = UserInterface::build(
@@ -1977,19 +1945,7 @@ mod tests {
                 2,
                 false,
             );
-            assert_eq!(
-                copy_blocks(
-                    &selection.borrow(),
-                    [(
-                        0,
-                        vec![Block {
-                            text: text.into(),
-                            separator: ""
-                        }]
-                    )]
-                ),
-                expected
-            );
+            assert_eq!(copied_text(&selection, text), expected);
         }
     }
 
@@ -2080,6 +2036,56 @@ mod tests {
         assert_eq!(copied(&selection, &viewer), "code second");
     }
 
+    fn tool_ui<'a>(
+        output: &'a crate::tool_output::Output,
+        selection: &Shared,
+        width: f32,
+        cache: user_interface::Cache,
+        renderer: &mut iced::Renderer,
+    ) -> UserInterface<'a, Message, iced::Theme, iced::Renderer> {
+        UserInterface::build(
+            pointer_input(
+                output.view("tool", selection.clone(), 0),
+                false,
+                selection.clone(),
+            ),
+            Size::new(width, 340.),
+            cache,
+            renderer,
+        )
+    }
+
+    #[derive(Default)]
+    struct ScrolledText {
+        translation: iced::Vector,
+        rows: Vec<(String, Rectangle)>,
+    }
+    impl Operation for ScrolledText {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+            visit(self);
+        }
+        fn scrollable(
+            &mut self,
+            _: Option<&iced::advanced::widget::Id>,
+            _: Rectangle,
+            _: Rectangle,
+            translation: iced::Vector,
+            _: &mut dyn iced::advanced::widget::operation::Scrollable,
+        ) {
+            self.translation = translation;
+        }
+        fn text(
+            &mut self,
+            _: Option<&iced::advanced::widget::Id>,
+            mut bounds: Rectangle,
+            text: &str,
+        ) {
+            bounds.x -= self.translation.x;
+            bounds.y -= self.translation.y;
+            self.rows.push((text.to_owned(), bounds));
+        }
+    }
+
     #[test]
     fn tool_multiclick_selects_unmounted_word_and_logical_line_across_reflow() {
         let selection = Shared::default();
@@ -2090,13 +2096,10 @@ mod tests {
         let display = crate::tool_output::display("test", "cmd", &source, false);
         let mut renderer = renderer();
         output.update(crate::tool_output::Event::Resize(320.));
-        let mut ui = UserInterface::build(
-            pointer_input(
-                output.view("tool", selection.clone(), 0),
-                false,
-                selection.clone(),
-            ),
-            Size::new(320., 340.),
+        let mut ui = tool_ui(
+            &output,
+            &selection,
+            320.,
             user_interface::Cache::new(),
             &mut renderer,
         );
@@ -2112,18 +2115,7 @@ mod tests {
             bounds.x + bounds.width * 9. / row.chars().count() as f32,
             bounds.center_y(),
         );
-        let copy = || {
-            copy_blocks(
-                &selection.borrow(),
-                [(
-                    0,
-                    vec![Block {
-                        text: display.clone(),
-                        separator: "",
-                    }],
-                )],
-            )
-        };
+        let copy = || copied_text(&selection, &display);
         clicks(&mut ui, &mut renderer, at, 2, false);
         assert_eq!(copy(), word);
         selection.borrow_mut().clear();
@@ -2131,26 +2123,36 @@ mod tests {
         assert_eq!(copy(), line);
         let cache = ui.into_cache();
         output.update(crate::tool_output::Event::Resize(150.));
-        output.update(crate::tool_output::Event::Scroll(680.));
-        let mut ui = UserInterface::build(
-            pointer_input(
-                output.view("tool", selection.clone(), 0),
-                false,
-                selection.clone(),
-            ),
-            Size::new(150., 340.),
-            cache,
+        let mut ui = tool_ui(&output, &selection, 150., cache, &mut renderer);
+        let events = send(
+            &mut ui,
             &mut renderer,
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0., y: -10000. },
+            }),
+            Point::new(20., 25.),
         );
-        ui.draw(
-            &mut renderer,
-            &crate::theme::app(),
-            &renderer::Style {
-                text_color: Color::WHITE,
-            },
-            mouse::Cursor::Unavailable,
-        );
+        let cache = ui.into_cache();
+        for message in events {
+            if let Message::ToolOutput(_, event) = message {
+                output.update(event);
+            }
+        }
+        let mut ui = tool_ui(&output, &selection, 150., cache, &mut renderer);
+        let mut painted = ScrolledText::default();
+        ui.operate(&renderer, &mut painted);
         assert_eq!(copy(), line);
+        let short = painted
+            .rows
+            .iter()
+            .position(|(text, _)| text == "short")
+            .unwrap_or_else(|| panic!("expected remounted rows: {:?}", painted.rows));
+        for (index, expected) in [(short - 1, line.as_str()), (short, "short")] {
+            let at = painted.rows[index].1.center();
+            selection.borrow_mut().clear();
+            clicks(&mut ui, &mut renderer, at, 3, false);
+            assert_eq!(copy(), expected);
+        }
     }
 
     #[test]
@@ -2397,15 +2399,7 @@ mod tests {
                 "{messages:?}; range {:?}; start {start:?} end {end:?}",
                 selection.borrow().range()
             );
-            let blocks = viewer
-                .blocks
-                .borrow()
-                .iter()
-                .map(|b| Block {
-                    text: b.text.clone(),
-                    separator: b.separator,
-                })
-                .collect();
+            let blocks = viewer.blocks.borrow().clone();
             assert_eq!(
                 copy_blocks(
                     &selection.borrow(),
@@ -2467,8 +2461,18 @@ mod tests {
         send(&mut ui, &mut renderer, motion(end), end);
         assert!(send(&mut ui, &mut renderer, release(), end).is_empty());
         assert!(selection.borrow().range().is_some());
-        send(&mut ui, &mut renderer, press(), Point::new(4., 80.));
-        assert!(selection.borrow().range().is_none());
+        let mut bounds = TextBounds::default();
+        ui.operate(&renderer, &mut bounds);
+        let clipped = bounds
+            .0
+            .iter()
+            .find(|(text, _)| text == "third")
+            .unwrap()
+            .1
+            .center();
+        assert!(clipped.y > 45. && clipped.y < 200.);
+        send(&mut ui, &mut renderer, press(), clipped);
+        assert!(selection.borrow().anchor.is_none());
     }
 
     #[test]
@@ -2507,19 +2511,7 @@ mod tests {
             );
             send(&mut ui, &mut renderer, motion(end), end);
             send(&mut ui, &mut renderer, release(), end);
-            assert_eq!(
-                copy_blocks(
-                    &selection.borrow(),
-                    [(
-                        0,
-                        vec![Block {
-                            text: value.clone(),
-                            separator: ""
-                        }]
-                    )]
-                ),
-                "界"
-            );
+            assert_eq!(copied_text(&selection, &value), "界");
             selection.borrow_mut().start(Position {
                 entry: 0,
                 block: 0,
@@ -2633,17 +2625,14 @@ mod tests {
     fn tool_whitespace_selection_draws_and_copies_original_line_endings_and_tabs() {
         let selection = Shared::default();
         let source = "α\r\nβ\t\t\tEND";
-        let expected = "Input\ncmd\n\nOutput\nα\r\nβ\t\t\tEND";
+        let display = crate::tool_output::display("test", "cmd", source, false);
         let mut output = crate::tool_output::Output::new("test", "cmd", source, false);
         output.update(crate::tool_output::Event::Resize(160.));
         let mut renderer = renderer();
-        let mut ui = UserInterface::build(
-            pointer_input(
-                output.view("tool", selection.clone(), 0),
-                false,
-                selection.clone(),
-            ),
-            Size::new(160., 340.),
+        let mut ui = tool_ui(
+            &output,
+            &selection,
+            160.,
             user_interface::Cache::new(),
             &mut renderer,
         );
@@ -2661,21 +2650,11 @@ mod tests {
             press(),
             Point::new(end.x + end.width - 0.1, end.center_y()),
         );
-        assert_eq!(selection.borrow().anchor.unwrap().byte, expected.len());
-        send(&mut ui, &mut renderer, release(), end.center());
-        {
-            let mut selection = selection.borrow_mut();
-            selection.anchor = Some(Position {
-                entry: 0,
-                block: 0,
-                byte: 0,
-            });
-            selection.focus = Some(Position {
-                entry: 0,
-                block: 0,
-                byte: expected.len(),
-            });
-        }
+        assert_eq!(selection.borrow().anchor.unwrap().byte, display.len());
+        let start = bounds.0.iter().find(|(text, _)| text == "α").unwrap().1;
+        let at = Point::new(start.x, start.center_y());
+        send(&mut ui, &mut renderer, motion(at), at);
+        send(&mut ui, &mut renderer, release(), at);
         ui.draw(
             &mut renderer,
             &crate::theme::app(),
@@ -2684,19 +2663,7 @@ mod tests {
             },
             mouse::Cursor::Unavailable,
         );
-        assert_eq!(
-            copy_blocks(
-                &selection.borrow(),
-                [(
-                    0,
-                    vec![Block {
-                        text: crate::tool_output::display("test", "cmd", source, false),
-                        separator: "\n\n",
-                    }]
-                )]
-            ),
-            expected
-        );
+        assert_eq!(copied_text(&selection, &display), source);
     }
 
     #[test]
@@ -2706,14 +2673,10 @@ mod tests {
             let source: String = (0..120).map(|i| format!("line {i:03}\n")).collect();
             let mut output = crate::tool_output::Output::new("test", "cmd", &source, false);
             let mut renderer = renderer();
-            let view = pointer_input(
-                output.view("tool", selection.clone(), 0),
-                false,
-                selection.clone(),
-            );
-            let mut ui = UserInterface::build(
-                view,
-                Size::new(320., 340.),
+            let mut ui = tool_ui(
+                &output,
+                &selection,
+                320.,
                 user_interface::Cache::new(),
                 &mut renderer,
             );
@@ -2733,12 +2696,7 @@ mod tests {
                     output.update(event);
                 }
             }
-            let view = pointer_input(
-                output.view("tool", selection.clone(), 0),
-                false,
-                selection.clone(),
-            );
-            let mut ui = UserInterface::build(view, Size::new(320., 340.), cache, &mut renderer);
+            let mut ui = tool_ui(&output, &selection, 320., cache, &mut renderer);
             send(
                 &mut ui,
                 &mut renderer,
@@ -2748,36 +2706,6 @@ mod tests {
                 at,
             );
             let display = crate::tool_output::display("test", "cmd", &source, false);
-            #[derive(Default)]
-            struct ScrolledText {
-                translation: iced::Vector,
-                rows: Vec<(String, Rectangle)>,
-            }
-            impl Operation for ScrolledText {
-                fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
-                    visit(self);
-                }
-                fn scrollable(
-                    &mut self,
-                    _: Option<&iced::advanced::widget::Id>,
-                    _: Rectangle,
-                    _: Rectangle,
-                    translation: iced::Vector,
-                    _: &mut dyn iced::advanced::widget::operation::Scrollable,
-                ) {
-                    self.translation = translation;
-                }
-                fn text(
-                    &mut self,
-                    _: Option<&iced::advanced::widget::Id>,
-                    mut bounds: Rectangle,
-                    text: &str,
-                ) {
-                    bounds.x -= self.translation.x;
-                    bounds.y -= self.translation.y;
-                    self.rows.push((text.to_owned(), bounds));
-                }
-            }
             let mut painted = ScrolledText::default();
             ui.operate(&renderer, &mut painted);
             let (row, _) = painted
@@ -2798,19 +2726,7 @@ mod tests {
             );
             assert_eq!(selection.borrow().focus.unwrap().byte, expected_end);
             send(&mut ui, &mut renderer, release(), at);
-            assert_eq!(
-                copy_blocks(
-                    &selection.borrow(),
-                    [(
-                        0,
-                        vec![Block {
-                            text: display.clone(),
-                            separator: "\n\n"
-                        }]
-                    )]
-                ),
-                &display[..expected_end]
-            );
+            assert_eq!(copied_text(&selection, &display), &display[..expected_end]);
         }
     }
 }

@@ -1,18 +1,5 @@
 use super::*;
 
-fn escape(repeat: bool) -> Message {
-    let key = keyboard::Key::Named(keyboard::key::Named::Escape);
-    Message::Event(iced::Event::Keyboard(keyboard::Event::KeyPressed {
-        key: key.clone(),
-        modified_key: key,
-        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Escape),
-        location: keyboard::Location::Standard,
-        modifiers: keyboard::Modifiers::empty(),
-        text: None,
-        repeat,
-    }))
-}
-
 #[tokio::test]
 async fn escape_from_answer_dictation_returns_keyboard_input_to_the_text_answer() {
     let mut app = app();
@@ -122,19 +109,20 @@ async fn questionnaires_preserve_session_drafts_queue_and_modal_priority() {
     );
     let mut renderer = header_renderer();
     let size = Size::new(830., 600.);
-    let cache =
+    let mut cache =
         iced_runtime::UserInterface::build(app.center(), size, Default::default(), &mut renderer)
             .into_cache();
-    let open = app.update(Message::Find(find::Action::Open));
+    drive_ui_messages(
+        App::center,
+        &mut app,
+        &mut renderer,
+        &mut cache,
+        size,
+        vec![Message::Find(find::Action::Open)],
+    )
+    .await;
     let messages = {
-        use iced::futures::StreamExt;
         let mut ui = iced_runtime::UserInterface::build(app.center(), size, cache, &mut renderer);
-        let mut stream = iced_runtime::task::into_stream(open).unwrap();
-        while let Some(action) = stream.next().await {
-            if let iced_runtime::Action::Widget(mut op) = action {
-                ui.operate(&renderer, op.as_mut());
-            }
-        }
         let mut bounds = UiBounds::default();
         ui.operate(&renderer, &mut bounds);
         assert!(app.find.is_some());
@@ -460,27 +448,26 @@ async fn questionnaire_drops_follow_the_answer_and_never_replace_required_text()
     };
     let snapshot = file.snapshot.clone();
     saved.consume_pending();
-    let parts = saved
+    let snapshot = snapshot.to_str().unwrap();
+    let (parts, doc) = saved
         .input
         .iter()
+        .filter(|v| v["role"] == "user")
         .find_map(|v| {
-            v["content"].as_array().filter(|parts| {
-                parts.first().is_some_and(|p| {
-                    p["text"]
-                        .as_str()
-                        .is_some_and(|s| s.starts_with("Answers to questionnaire"))
-                })
-            })
+            let parts = v["content"].as_array()?;
+            let doc = parts.iter().position(|p| {
+                p["text"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("brief.pdf") && s.contains(snapshot))
+            })?;
+            Some((parts, doc))
         })
         .unwrap();
-    let doc = parts
-        .iter()
-        .position(|p| {
-            p["text"]
-                .as_str()
-                .is_some_and(|s| s.contains("brief.pdf") && s.contains(snapshot.to_str().unwrap()))
-        })
-        .unwrap();
+    assert!(parts[..doc].iter().any(|p| {
+        p["text"]
+            .as_str()
+            .is_some_and(|s| s.contains("Before?") && s.contains("Desktop"))
+    }));
     assert_eq!(parts[doc]["type"], "input_text");
     assert!(parts[doc + 1]["text"].as_str().unwrap().contains("After?"));
 }

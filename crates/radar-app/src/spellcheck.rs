@@ -765,8 +765,6 @@ pub(crate) mod tests {
 
     #[test]
     fn same_line_edits_keep_unaffected_underlines_before_recheck() {
-        use iced::widget::text_editor::Action;
-
         for (text, column, anchor, edit, expected) in [
             (
                 "wrng,mispelt othr",
@@ -809,7 +807,6 @@ pub(crate) mod tests {
 
     #[test]
     fn local_edits_preserve_unaffected_marks_and_native_line_numbers() {
-        use iced::widget::text_editor::{Action, Edit};
         let mut editor = Content::with_text("first\rsecond\nthird");
         let mut marks = check_words(&snapshot(&editor), || true, |_| false);
         let move_to = |editor: &mut Content, line, column| {
@@ -852,7 +849,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn missing_dictionary_does_not_fallback_and_restart_sees_a_new_pair() {
+    fn missing_dictionary_does_not_fallback_and_retry_sees_a_new_pair() {
         let dir = tempfile::tempdir().unwrap();
         pair(dir.path(), "en_US", "1\nhello\n");
         fs::write(dir.path().join("fr_FR.aff"), "SET UTF-8\n").unwrap();

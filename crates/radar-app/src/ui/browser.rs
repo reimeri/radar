@@ -350,7 +350,6 @@ impl App {
             Action::Control => {
                 self.browser.menu = None;
                 let user = !self.browser.status.user_control;
-                let b = b.clone();
                 let lane = Lane::Family(h.family_id(&id));
                 return self.io.run_in([lane], move || {
                     let result = b.control(&id, user).map_err(|e| e.to_string());
@@ -367,7 +366,6 @@ impl App {
             }
             Action::Replace => {
                 let isolated = !self.browser.status.isolated;
-                let b = b.clone();
                 let lane = Lane::Family(h.family_id(&id));
                 return self.io.run_in([lane], move || {
                     let result = b.set_isolated(&id, isolated).map_err(|e| e.to_string());
@@ -417,19 +415,12 @@ impl App {
                 tooltip::Position::Bottom,
             )
         };
-        let driver = if state.handoff_pending {
-            "Switching…"
+        let (driver, icon) = if state.handoff_pending {
+            ("Switching…", Icon::LoaderCircle)
         } else if state.user_control {
-            "You drive"
+            ("You drive", Icon::User)
         } else {
-            "Agent drives"
-        };
-        let icon = if state.handoff_pending {
-            Icon::LoaderCircle
-        } else if state.user_control {
-            Icon::User
-        } else {
-            Icon::Bot
+            ("Agent drives", Icon::Bot)
         };
         let mut chip = row![icon.spinning(16., state.handoff_pending)]
             .align_y(iced::Center)

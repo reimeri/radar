@@ -48,6 +48,13 @@ struct State {
     preview: RefCell<Option<Preview>>,
 }
 
+impl State {
+    fn hover(&self, cursor: mouse::Cursor, bounds: Rectangle) -> Option<f32> {
+        let y = cursor.position_in(bounds)?.y;
+        (((y / PITCH) as usize) < self.slots).then_some(y)
+    }
+}
+
 struct Preview {
     source: Arc<Entry>,
     paragraph: text::paragraph::Plain<<iced::Renderer as text::Renderer>::Paragraph>,
@@ -155,10 +162,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Rail<'_> {
         _: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
-        let y = cursor
-            .position_in(layout.bounds())
-            .map(|p| p.y)
-            .filter(|y| ((*y / PITCH) as usize) < state.slots);
+        let y = state.hover(cursor, layout.bounds());
         if state.hover_y != y {
             state.hover_y = y;
             shell.request_redraw();
@@ -228,10 +232,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Rail<'_> {
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<State>();
         let colors = theme::colors(theme);
-        let hover = cursor
-            .position_in(bounds)
-            .map(|p| p.y)
-            .filter(|y| ((*y / PITCH) as usize) < state.slots);
+        let hover = state.hover(cursor, bounds);
         let selected = hover.map(|y| (y / PITCH) as usize);
         for slot in 0..state.slots {
             let center = (slot as f32 + 0.5) * PITCH;

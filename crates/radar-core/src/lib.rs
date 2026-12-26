@@ -27,6 +27,12 @@ pub mod web_search;
 
 use std::path::{Path, PathBuf};
 
+fn is_missing(error: &Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 pub fn open_regular(path: &Path) -> std::io::Result<std::fs::File> {
     use std::{fs, io, os::unix::fs::OpenOptionsExt};
     let file = fs::File::options()

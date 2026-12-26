@@ -553,6 +553,7 @@ mod tests {
         assert_eq!(head(&from_default).await, head(&main).await);
         assert_eq!(head(&from_topic).await, head(&external).await);
         assert!(!from_topic.join("unsaved").exists());
+        fs::remove_file(external.join("unsaved")).unwrap();
         let repo = Repo::read(&from_default, &state).await.unwrap();
         assert_eq!(repo.trees.len(), 4);
         assert_eq!(repo.branches.len(), 5);
@@ -662,14 +663,15 @@ mod tests {
         command(&main, &["config", "filter.failer.required", "true"]);
         let repo = Repo::read(&main, &state).await.unwrap();
         let branches_before = repo.branches.clone();
-        let err = repo
-            .create_from_candidates(
-                OsStr::new("main"),
-                ["first-try", "second-try", "third-try"].map(str::to_owned),
-            )
-            .await
-            .unwrap_err();
-        assert!(!err.to_string().contains("unique worktree name"), "{err:#}");
+        let candidates =
+            std::iter::once("first-try".to_owned()).chain(std::iter::once_with(|| {
+                panic!("retried after checkout failure")
+            }));
+        assert!(
+            repo.create_from_candidates(OsStr::new("main"), candidates)
+                .await
+                .is_err()
+        );
         let after = Repo::read(&main, &state).await.unwrap();
         assert_eq!(after.branches, branches_before);
     }

@@ -66,8 +66,14 @@ mod tests {
         task.await.unwrap();
         let request = requests.recv().await.unwrap();
         assert!(request.starts_with("POST /transcribe "));
-        assert_eq!(header(&request, "authorization"), Some("Bearer fixture"));
-        assert_eq!(header(&request, "chatgpt-account-id"), Some("fixture"));
+        assert_eq!(
+            header(&request, "authorization"),
+            Some("Bearer fixture-access")
+        );
+        assert_eq!(
+            header(&request, "chatgpt-account-id"),
+            Some("fixture-account")
+        );
         let boundary = header(&request, "content-type")
             .unwrap()
             .strip_prefix("multipart/form-data; boundary=")

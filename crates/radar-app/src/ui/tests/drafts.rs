@@ -69,21 +69,20 @@ async fn composer_history_follows_drafts_and_survives_failed_send() {
     dispatch(&mut app, Message::Create(root.clone())).await;
     let insert = |c| Message::Editor(text_editor::Action::Edit(text_editor::Edit::Insert(c)));
     dispatch(&mut app, insert('λ')).await;
-    stored_session(&mut app, root.clone()).await;
+    stored_session(&mut app, root.join("worktrees/missing")).await;
     let id = app.selected.clone().unwrap();
     dispatch(&mut app, insert('界')).await;
     dispatch(&mut app, Message::Create(root.join("other"))).await;
     assert_eq!(app.editor.text(), "λ");
     dispatch(&mut app, Message::ComposerHistory(Direction::Undo)).await;
     assert!(app.editor.is_empty());
-    dispatch(&mut app, Message::Select(id.clone())).await;
+    dispatch(&mut app, Message::Select(id)).await;
     assert_eq!(app.editor.text(), "界");
-    let sent = app.composer_message();
-    dispatch(
-        &mut app,
-        Message::Sent(id, sent, Err("fixture error".into())),
-    )
-    .await;
+    assert!(app.error.is_none());
+    send_current(&mut app).await;
+    assert!(app.error.is_some());
+    assert!(app.current().unwrap().entries.is_empty());
+    assert_eq!(app.editor.text(), "界");
     dispatch(&mut app, Message::ComposerHistory(Direction::Undo)).await;
     assert!(app.editor.is_empty());
     dispatch(&mut app, Message::Create(root)).await;
@@ -93,7 +92,7 @@ async fn composer_history_follows_drafts_and_survives_failed_send() {
 }
 
 #[tokio::test]
-async fn image_drafts_survive_navigation_storage_and_failed_image_only_send() {
+async fn image_drafts_survive_navigation_and_storage_and_send_without_text() {
     let mut app = app();
     let root = app.smoke_dir.clone().unwrap();
     let h = app.harness.as_ref().unwrap().clone();
@@ -121,17 +120,18 @@ async fn image_drafts_survive_navigation_storage_and_failed_image_only_send() {
     assert!(app.attachments.is_empty());
     dispatch(&mut app, Message::Create(root.clone())).await;
     assert_eq!(app.attachments, attachments);
-    let _ = app.update(Message::Paste);
-    dispatch(
-        &mut app,
-        Message::AttachmentLoaded(Ok(crate::attachments::Input::Attachment(
-            attachments[0].clone(),
-        ))),
-    )
-    .await;
+    let paste = async |app: &mut App| {
+        let _ = app.update(Message::Paste);
+        let input = crate::attachments::Input::Attachment(attachments[0].clone());
+        dispatch(app, Message::AttachmentLoaded(Ok(input))).await;
+    };
+    let remove = async |app: &mut App| {
+        let message = Message::RemoveAttachment(0, app.attachment_epoch);
+        dispatch(app, message).await;
+    };
+    paste(&mut app).await;
     assert_eq!(app.attachments.len(), 2);
-    let remove = Message::RemoveAttachment(0, app.attachment_epoch);
-    dispatch(&mut app, remove).await;
+    remove(&mut app).await;
     assert_eq!(app.attachments, attachments);
     send_current(&mut app).await;
     assert!(app.attachments.is_empty());
@@ -145,14 +145,7 @@ async fn image_drafts_survive_navigation_storage_and_failed_image_only_send() {
     );
     assert!(h.store.load_new_draft().unwrap().attachments.is_empty());
     dispatch(&mut app, Message::Select(existing.clone())).await;
-    let _ = app.update(Message::Paste);
-    dispatch(
-        &mut app,
-        Message::AttachmentLoaded(Ok(crate::attachments::Input::Attachment(
-            attachments[0].clone(),
-        ))),
-    )
-    .await;
+    paste(&mut app).await;
     dispatch(&mut app, Message::New).await;
     assert_eq!(
         h.store.load_session(&existing).unwrap().draft.attachments,
@@ -160,10 +153,7 @@ async fn image_drafts_survive_navigation_storage_and_failed_image_only_send() {
     );
     dispatch(&mut app, Message::Select(existing)).await;
     assert_eq!(app.attachments, attachments);
-    {
-        let msg = Message::RemoveAttachment(0, app.attachment_epoch);
-        dispatch(&mut app, msg).await
-    };
+    remove(&mut app).await;
     dispatch(&mut app, Message::SaveDraft).await;
     assert!(
         h.store
@@ -175,22 +165,24 @@ async fn image_drafts_survive_navigation_storage_and_failed_image_only_send() {
     );
 }
 
+fn pending_image_drops(app: &mut App, root: &Path) -> (PathBuf, Task<Message>, Task<Message>) {
+    let png = root.join("first.png");
+    let gif = root.join("second.gif");
+    std::fs::write(&png, include_bytes!("../../fixtures/media.png")).unwrap();
+    std::fs::write(&gif, include_bytes!("../../fixtures/media.gif")).unwrap();
+    let drop_file = |path| Message::Event(iced::Event::Window(window::Event::FileDropped(path)));
+    let first = app.update(drop_file(png.clone()));
+    let second = app.update(drop_file(gif));
+    (png, first, second)
+}
+
 #[tokio::test]
 async fn multiple_file_drops_are_ordered_and_cannot_leak_into_another_session() {
     let mut app = app();
     let root = app.smoke_dir.clone().unwrap();
     stored_session(&mut app, root.clone()).await;
     let id = app.selected.clone();
-    let png = root.join("first.png");
-    let gif = root.join("second.gif");
-    std::fs::write(&png, include_bytes!("../../fixtures/media.png")).unwrap();
-    std::fs::write(&gif, include_bytes!("../../fixtures/media.gif")).unwrap();
-    let first = app.update(Message::Event(iced::Event::Window(
-        window::Event::FileDropped(png),
-    )));
-    let second = app.update(Message::Event(iced::Event::Window(
-        window::Event::FileDropped(gif),
-    )));
+    let (_, first, second) = pending_image_drops(&mut app, &root);
     type_message(&mut app, "owner draft").await;
     dispatch(&mut app, Message::SaveDraft).await;
     let store = app.harness.as_ref().unwrap().store.clone();
@@ -308,13 +300,7 @@ async fn enter_during_import_sends_the_complete_draft_once() {
     dispatch(&mut app, Message::Create(root.clone())).await;
     let id = app.current().unwrap().id.clone();
     let store = app.harness.as_ref().unwrap().store.clone();
-    let png = root.join("first.png");
-    let gif = root.join("second.gif");
-    std::fs::write(&png, include_bytes!("../../fixtures/media.png")).unwrap();
-    std::fs::write(&gif, include_bytes!("../../fixtures/media.gif")).unwrap();
-    let drop_file = |path| Message::Event(iced::Event::Window(window::Event::FileDropped(path)));
-    let first = app.update(drop_file(png.clone()));
-    let second = app.update(drop_file(gif));
+    let (png, first, second) = pending_image_drops(&mut app, &root);
 
     press_composer_enter(&mut app).await;
     press_composer_enter(&mut app).await;
@@ -380,7 +366,9 @@ async fn enter_during_import_sends_the_complete_draft_once() {
 
     stored_session(&mut app, root.clone()).await;
     let cancel_id = app.selected.clone().unwrap();
-    let pending = app.update(drop_file(png));
+    let pending = app.update(Message::Event(iced::Event::Window(
+        window::Event::FileDropped(png),
+    )));
     type_message(&mut app, "before").await;
     press_composer_enter(&mut app).await;
     type_message(&mut app, " edit").await;

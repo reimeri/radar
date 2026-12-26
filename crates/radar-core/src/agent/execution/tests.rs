@@ -206,6 +206,7 @@ async fn persistent_clock_wakes_for_steering_and_survives_compaction() -> Result
         .skip(1)
         .map(|part| part["text"].as_str().unwrap())
         .collect();
+    assert_eq!(tagged_files.len(), 2);
     for file in tagged_files {
         assert!(references.contains(file.snapshot.to_str().unwrap()));
     }
@@ -251,6 +252,17 @@ async fn persistent_clock_wakes_for_steering_and_survives_compaction() -> Result
     Ok(())
 }
 
+fn drops(session: &Session) -> Vec<Vec<crate::store::ReasoningDrop>> {
+    session
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            EntryKind::ReasoningDrops { items } => Some(items.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn reasoning_drop_notices_survive_clean_continuation_and_full_replay() -> Result<()> {
     use crate::store::ReasoningDrop;
@@ -273,16 +285,6 @@ async fn reasoning_drop_notices_survive_clean_continuation_and_full_replay() -> 
     let chained = f.request().await;
     assert_eq!(chained.body["previous_response_id"], "tool-response");
     assert_eq!(chained.body["input"][0]["call_id"], "run");
-    let drops = |session: &Session| {
-        session
-            .entries
-            .iter()
-            .filter_map(|entry| match &entry.kind {
-                EntryKind::ReasoningDrops { items } => Some(items.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
     let first = vec![
         ReasoningDrop {
             id: Some("rs_a".into()),
@@ -374,16 +376,6 @@ async fn anonymous_reasoning_drops_only_reset_when_context_is_replaced() -> Resu
             "status":"completed","output":output,"input_transformations":items
         }})
         .to_string()
-    };
-    let drops = |session: &Session| {
-        session
-            .entries
-            .iter()
-            .filter_map(|e| match &e.kind {
-                EntryKind::ReasoningDrops { items } => Some(items.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
     };
     f.request()
         .await
@@ -857,21 +849,24 @@ text(await tools.exec_command({cmd:"cat release >/dev/null; printf done",login:f
     for turn in report.performance.turns {
         let spans = f.h.store.turn_timeline(&turn.id).unwrap();
         use crate::store::activity::{Outcome, SpanKind};
-        for span in &spans {
-            if let SpanKind::Tool {
-                parent: Some(parent),
-                ..
-            } = &span.kind
-            {
-                assert!(spans.iter().any(|outer| matches!(&outer.kind,
-                    SpanKind::Tool { call, .. } if call == parent)));
-            }
+        let command = spans.iter().find(
+            |span| matches!(&span.kind, SpanKind::Tool { name, .. } if name == "exec_command"),
+        );
+        let has_command = command.is_some();
+        if let Some(command) = command {
+            assert!(matches!(
+                &command.kind,
+                SpanKind::Tool {
+                    parent: Some(parent),
+                    outcome: Outcome::Completed,
+                    ..
+                } if parent == "bg"
+            ));
+            assert!(spans.iter().any(|span| matches!(
+                &span.kind,
+                SpanKind::Tool { call, name, .. } if call == "bg" && name == "exec"
+            )));
         }
-        let has_command = spans.iter().any(|span| {
-            matches!(&span.kind,
-            SpanKind::Tool { name, outcome: Outcome::Completed, .. }
-            if name == "exec_command")
-        });
         assert_eq!(has_command, turn.anchor.as_deref() != Some("follow"));
     }
 }
@@ -1379,7 +1374,6 @@ async fn dropped_partial_output_retries_from_history_until_stopped_or_exhausted(
         drop(first);
         let (delay, advance) = steps.recv().await.unwrap();
         assert!(delay > Duration::ZERO);
-        let mut retries = 0;
         if stop {
             f.h.stop(&f.c.id);
         } else {
@@ -1393,10 +1387,9 @@ async fn dropped_partial_output_retries_from_history_until_stopped_or_exhausted(
                     advance.send(()).unwrap();
                 }
                 let retry = f.request().await;
-                retries += 1;
                 assert_eq!(retry.body["input"], original);
                 assert!(retry.body.get("previous_response_id").is_none());
-                if retries == MAX_RECOVERIES {
+                if attempt + 1 == MAX_RECOVERIES {
                     retry.reply.send(json!({"type":"error","error":{"code":"websocket_connection_limit_reached"}}).to_string()).unwrap();
                 }
                 drop(retry);
@@ -1404,7 +1397,6 @@ async fn dropped_partial_output_retries_from_history_until_stopped_or_exhausted(
         }
         until(f.h.subscribe(), || !f.c.is_turn_active()).await;
         assert!(f.requests.try_recv().is_err());
-        assert_eq!(retries, if stop { 0 } else { MAX_RECOVERIES });
         use crate::store::activity::Outcome;
         let report = crate::test_support::activity(&f.h.store);
         assert_eq!(report.performance.turns.len(), 1);

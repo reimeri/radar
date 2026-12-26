@@ -49,19 +49,7 @@ async fn formatted_tool_copy_and_raw_disclosure_survive_viewport_eviction() {
         app.transcript.end();
         app.prepare_visible();
         assert!(!app.outputs.contains_key("formatted-tool"));
-        {
-            let mut selection = app.chat_selection.borrow_mut();
-            selection.anchor = Some(Position {
-                entry: 0,
-                block: 0,
-                byte: 0,
-            });
-            selection.focus = Some(Position {
-                entry: 1,
-                block: 0,
-                byte: after.len(),
-            });
-        }
+        select_chat_range(&app, 0, (1, 0, after.len()));
         let copied = copied_text(app.update_inner(Message::CopySelection)).await;
         assert!(copied.contains("printf 'λ\n'"));
         assert!(copied.contains("workdir") && copied.contains("/tmp/a b"));
@@ -167,19 +155,7 @@ async fn activity_expansion_streaming_selection_and_details_preserve_source_entr
         !expanded.contains("await tools.exec_command"),
         "successful wrapper is secondary"
     );
-    {
-        let mut selection = app.chat_selection.borrow_mut();
-        selection.anchor = Some(Position {
-            entry: 0,
-            block: 0,
-            byte: 0,
-        });
-        selection.focus = Some(Position {
-            entry: 1,
-            block: 1,
-            byte: "Second full body β".len(),
-        });
-    }
+    select_chat_range(&app, 0, (1, 1, "Second full body β".len()));
     let copied = copied_text(app.update_inner(Message::CopySelection)).await;
     assert!(copied.contains("First full body λ") && copied.contains("Second full body β"));
     dispatch(&mut app, Message::ToggleEntry("shell".into())).await;
@@ -206,6 +182,8 @@ async fn activity_expansion_streaming_selection_and_details_preserve_source_entr
     assert_eq!(app.activity.block(0).unwrap().summary.failed, 1);
     dispatch(&mut app, Message::ToggleExecution("r1".into())).await;
     assert!(chat_text(&app).contains("await tools.exec_command"));
+    select_chat_range(&app, 0, (1, 1, "Second full body β".len()));
+    assert!(app.chat_selection.borrow().range().is_some());
     dispatch(&mut app, Message::ToggleGroup("r1".into())).await;
     let collapsed = chat_text(&app);
     assert!(!collapsed.contains("First full body λ") && !collapsed.contains("complete output β"));
@@ -260,19 +238,7 @@ async fn reasoning_drop_details_are_visible_and_copyable_only_when_expanded() {
         assert_eq!(visible.contains("rs_detail"), expanded);
         assert_eq!(visible.contains("prefix_mismatch"), expanded);
         assert!(app.details.groups.is_empty());
-        {
-            let mut selection = app.chat_selection.borrow_mut();
-            selection.anchor = Some(Position {
-                entry: 1,
-                block: 0,
-                byte: 0,
-            });
-            selection.focus = Some(Position {
-                entry: 2,
-                block: 0,
-                byte: 4,
-            });
-        }
+        select_chat_range(&app, 1, (2, 0, 4));
         let copied = copied_text(app.update_inner(Message::CopySelection)).await;
         assert!(copied.contains(summary));
         assert!(copied.contains("Done"));

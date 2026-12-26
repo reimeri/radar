@@ -298,15 +298,20 @@ mod tests {
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../radar-core/tests/fixtures/tone.wav");
         let mut error = None;
-        let probe = player.update(Action::Toggle(path.clone(), None), &mut error);
-        let mut stream = iced_runtime::task::into_stream(probe).unwrap();
-        let Some(iced_runtime::Action::Output(Message::Audio(ready))) = stream.next().await else {
-            panic!("missing audio probe result");
+        let probe = async |player: &mut Player, error: &mut Option<String>| {
+            let task = player.update(Action::Toggle(path.clone(), None), error);
+            let mut stream = iced_runtime::task::into_stream(task).unwrap();
+            let Some(iced_runtime::Action::Output(Message::Audio(ready))) = stream.next().await
+            else {
+                panic!("missing audio probe result");
+            };
+            let Action::Ready(_, Ok(duration)) = ready else {
+                panic!("expected a recording duration")
+            };
+            (ready, duration)
         };
-        let Action::Ready(_, Ok(duration)) = ready else {
-            panic!("expected a recording duration")
-        };
-        let _play = player.update(ready.clone(), &mut error);
+        let (ready, duration) = probe(&mut player, &mut error).await;
+        let _play = player.update(ready, &mut error);
         assert!(player.active(), "{error:?}");
         let seek = Action::Seek {
             path: path.clone(),
@@ -317,10 +322,12 @@ mod tests {
         assert!(!player.active());
         let _resume = player.update(Action::Release, &mut error);
         assert!(player.active());
-        let _ = player.update(Action::Toggle(path, None), &mut error);
+        let _ = player.update(Action::Toggle(path.clone(), None), &mut error);
         let _ = player.update(seek, &mut error);
         let _ = player.update(Action::Release, &mut error);
         assert!(!player.active());
+        let mut player = Player::default();
+        let (ready, _) = probe(&mut player, &mut error).await;
         player.clear();
         let _ = player.update(ready, &mut error);
         assert!(!player.active());

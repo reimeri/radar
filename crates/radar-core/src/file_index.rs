@@ -57,6 +57,7 @@ struct Entry {
     end: u32,
     basename: u32,
 }
+#[derive(Default)]
 struct Snapshot {
     arena: Vec<u8>,
     entries: Vec<Entry>,
@@ -79,14 +80,6 @@ fn safe(path: &Path) -> bool {
     !path.as_os_str().is_empty() && path.components().all(|c| matches!(c, Component::Normal(_)))
 }
 impl Snapshot {
-    fn new() -> Self {
-        Self {
-            arena: vec![],
-            entries: vec![],
-            paths: vec![],
-            names: vec![],
-        }
-    }
     fn append(&mut self, path: &[u8]) -> Result<()> {
         let p = Path::new(std::ffi::OsStr::from_bytes(path));
         anyhow::ensure!(safe(p), "Enumerator returned an unsafe relative path");
@@ -544,7 +537,7 @@ fn scan_workspace(
     cancelled: &impl Fn() -> bool,
 ) -> Result<Snapshot> {
     let collect_files = tracked.is_none();
-    let mut index = tracked.unwrap_or_else(Snapshot::new);
+    let mut index = tracked.unwrap_or_default();
     if collect_files || watches.as_ref().is_some_and(|w| !w.incomplete) {
         for entry in discovery_walk(root, cache) {
             anyhow::ensure!(!cancelled(), "File discovery cancelled");
@@ -586,7 +579,7 @@ fn enumerate_git(
 ) -> Result<Option<Snapshot>> {
     let excluded = cache_paths(cache);
     let (status, snapshot) = read_git(child, shared, |output| {
-        let mut snapshot = Snapshot::new();
+        let mut snapshot = Snapshot::default();
         let mut reader = BufReader::new(output);
         let mut path = Vec::new();
         loop {
@@ -697,7 +690,7 @@ fn load_cache(root: &Path, cache: &Path, cancelled: &impl Fn() -> bool) -> Resul
     let mut header = vec![0; expected.len()];
     file.read_exact(&mut header)?;
     anyhow::ensure!(header == expected, "Workspace cache identity changed");
-    let mut snapshot = Snapshot::new();
+    let mut snapshot = Snapshot::default();
     let mut reader = BufReader::new(file);
     let mut path = Vec::new();
     loop {
@@ -1176,7 +1169,7 @@ mod tests {
     #[test]
     fn ranking_long_paths_bytes_and_cancellation() {
         let long = format!("{}/main.rs", "deep/".repeat(100));
-        let mut index = Snapshot::new();
+        let mut index = Snapshot::default();
         for path in [
             b"z/main.rs".as_slice(),
             b"a/main.rs.old",
@@ -1195,7 +1188,7 @@ mod tests {
         assert!(pos("@z/main.rs") < pos("@a/main.rs.old"));
         assert!(pos("@a/main.rs.old") < pos("@q/remain.rs"));
         assert!(hits.iter().any(|s| s == "@main.rs/final"));
-        assert!(hits.iter().any(|s| s.len() > 288));
+        assert!(hits.contains(&format!("@{long}")));
         assert_eq!(
             index.search(b"absent", || false, |_| {}).unwrap(),
             Vec::<String>::new()
@@ -1211,7 +1204,7 @@ mod tests {
 
     #[test]
     fn equal_filenames_rank_by_depth_before_the_result_limit() {
-        let mut index = Snapshot::new();
+        let mut index = Snapshot::default();
         for i in 0..RESULTS {
             index.append(format!("a/{i}/README.md").as_bytes()).unwrap();
         }
@@ -1265,6 +1258,13 @@ mod tests {
         drop(service);
         while rx.changed().await.is_ok() {}
 
+        let cached_hits = || {
+            load_cache(root.path(), cache.path(), &|| false)
+                .unwrap()
+                .search(b"vis", || false, |_| {})
+                .unwrap()
+        };
+        assert_eq!(cached_hits(), ["@visible"]);
         fs::write(cache_path(root.path(), cache.path()), "broken").unwrap();
         let recovered = Service::open(root.path().into(), cache.path().into()).unwrap();
         let mut rx = recovered.subscribe();
@@ -1274,6 +1274,7 @@ mod tests {
         })
         .await;
         assert_eq!(result.paths, ["@visible"]);
+        assert_eq!(cached_hits(), ["@visible"]);
     }
 
     #[tokio::test]
@@ -1287,14 +1288,11 @@ mod tests {
         service.query(1, b"wrong".to_vec(), None);
         service.query(2, b"first".to_vec(), None);
         {
-            loop {
-                rx.changed().await.unwrap();
-                let r = rx.borrow_and_update().clone();
-                if r.request == 2 && r.phase != SearchPhase::Pending && !r.paths.is_empty() {
-                    assert_eq!(r.paths, vec!["@first"]);
-                    break;
-                }
-            }
+            let first = until(&mut rx, |r| {
+                r.request == 2 && r.phase != SearchPhase::Pending && !r.paths.is_empty()
+            })
+            .await;
+            assert_eq!(first.paths, ["@first"]);
             fs::write(root.path().join("empty/second"), "body").unwrap();
             service.query(3, b"second".to_vec(), None);
             let found_second = until(&mut rx, |r| {

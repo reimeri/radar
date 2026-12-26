@@ -380,9 +380,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Surface<'_> {
                 state.buttons = 0;
             }
             state.suppressed_keys.clear();
-            if self.focus.0.replace(false) {
-                let _ = self.service.user(self.id, Cmd::Focus { focus: false });
-            }
+            self.unfocus();
             return;
         }
         if self.disabled {
@@ -400,9 +398,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Surface<'_> {
                 };
                 if pos.is_none() {
                     state.suppressed_keys.clear();
-                    if self.focus.0.replace(false) {
-                        let _ = self.service.user(self.id, Cmd::Focus { focus: false });
-                    }
+                    self.unfocus();
                     return;
                 }
                 if !self.interactive {

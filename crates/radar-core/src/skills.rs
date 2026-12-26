@@ -454,7 +454,7 @@ mod tests {
     #[test]
     fn quoted_identifiers_and_prose_boundaries_preserve_the_authored_text() -> Result<()> {
         let tmp = tempdir()?;
-        write(tmp.path(), "a λ \"b\\c", "review", "workflow");
+        write(tmp.path(), "a λ \"b\\c", "review", "quoted review body");
         write(tmp.path(), "other", "review", "other body");
         let catalog = discover_with_home(tmp.path(), None)?;
         let quoted = r#"$"a λ \"b\\c/review""#;
@@ -469,7 +469,7 @@ $other/review
         let text = format!("{examples}\nUse {quoted}, then {quoted}.");
         let (bodies, links) = capture(tmp.path(), None, &text)?;
         assert_eq!(bodies.len(), 1);
-        assert!(bodies[0].contains("workflow"));
+        assert!(bodies[0].contains("quoted review body"));
         assert_eq!(links.len(), 2);
         let link = skill.mention();
         assert_eq!(

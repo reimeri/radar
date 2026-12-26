@@ -153,33 +153,10 @@ impl MediaStore {
         Ok(path)
     }
     pub fn image(&self, bytes: &[u8]) -> Result<Media> {
-        let (decoded, format, width, height, thumbnail_img) = {
-            let _decoder = DECODER.lock().expect("image decoder lock");
-            let (mut decoded, format) = validated_image(bytes)?;
-            let (width, height) = (decoded.width(), decoded.height());
-            let scale = (6000. / width.max(height) as f64)
-                .min((MAX_PIXELS as f64 / (width as f64 * height as f64)).sqrt())
-                .min(1.);
-            let (mut w, mut h) = (
-                (width as f64 * scale).floor().max(1.) as u32,
-                (height as f64 * scale).floor().max(1.) as u32,
-            );
-            while u64::from(w.div_ceil(32)) * u64::from(h.div_ceil(32)) > 10_000 {
-                if w >= h { w -= 1 } else { h -= 1 }
-            }
-            if (w, h) != (width, height) {
-                decoded = decoded.resize_exact(w, h, image::imageops::FilterType::Triangle);
-            }
-            let thumbnail_img = decoded.thumbnail(320, 220);
-            (decoded, format, width, height, thumbnail_img)
-        };
+        let (decoded, format, (width, height)) = prepare_image(bytes)?;
         let path = self.save(bytes, extension(format))?;
-        let mut png = Cursor::new(Vec::new());
-        decoded.write_to(&mut png, ImageFormat::Png)?;
-        let prepared = self.save(png.get_ref(), "png")?;
-        let mut thumb = Cursor::new(Vec::new());
-        thumbnail_img.write_to(&mut thumb, ImageFormat::Png)?;
-        let thumbnail = self.save(thumb.get_ref(), "png")?;
+        let prepared = self.save(&encode_png(&decoded)?, "png")?;
+        let thumbnail = self.save(&encode_png(&decoded.thumbnail(320, 220))?, "png")?;
         Ok(Media {
             path,
             mime: format.to_mime_type().into(),
@@ -224,7 +201,7 @@ pub fn remove(root: &Path) -> Result<()> {
 pub fn read(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     crate::open_regular(path)
-        .map_err(|e| anyhow::anyhow!("Cannot read {}: {e}", path.display()))?
+        .with_context(|| format!("Cannot read {}", path.display()))?
         .take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .with_context(|| format!("Cannot read {}", path.display()))?;
@@ -347,6 +324,32 @@ pub(crate) fn validated_image(bytes: &[u8]) -> Result<(image::DynamicImage, Imag
     decode_image(bytes).context(InvalidImage)
 }
 
+fn prepare_image(bytes: &[u8]) -> Result<(image::DynamicImage, ImageFormat, (u32, u32))> {
+    let _decoder = DECODER.lock().expect("image decoder lock");
+    let (mut decoded, format) = validated_image(bytes)?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let scale = (6000. / width.max(height) as f64)
+        .min((MAX_PIXELS as f64 / (width as f64 * height as f64)).sqrt())
+        .min(1.);
+    let (mut w, mut h) = (
+        (width as f64 * scale).floor().max(1.) as u32,
+        (height as f64 * scale).floor().max(1.) as u32,
+    );
+    while u64::from(w.div_ceil(32)) * u64::from(h.div_ceil(32)) > 10_000 {
+        if w >= h { w -= 1 } else { h -= 1 }
+    }
+    if (w, h) != (width, height) {
+        decoded = decoded.resize_exact(w, h, image::imageops::FilterType::Triangle);
+    }
+    Ok((decoded, format, (width, height)))
+}
+
+fn encode_png(image: &image::DynamicImage) -> Result<Vec<u8>> {
+    let mut png = Cursor::new(Vec::new());
+    image.write_to(&mut png, ImageFormat::Png)?;
+    Ok(png.into_inner())
+}
+
 fn extension(format: ImageFormat) -> &'static str {
     match format {
         ImageFormat::Png => "png",
@@ -355,6 +358,32 @@ fn extension(format: ImageFormat) -> &'static str {
         ImageFormat::Gif => "gif",
         _ => unreachable!("validated format"),
     }
+}
+
+fn project_image(prepared: &Path, original: &Path) -> Result<Value> {
+    let bytes = match read(prepared) {
+        Ok(bytes) => bytes,
+        Err(error) if crate::is_missing(&error) => {
+            let source = match read(original) {
+                Ok(source) => source,
+                Err(error) if crate::is_missing(&error) => {
+                    return Ok(json!({
+                        "type": "input_text",
+                        "text": format!("Image snapshot missing: {}. Ask the user to reattach the image.", original.display())
+                    }));
+                }
+                Err(error) => return Err(error),
+            };
+            let (decoded, _, _) = prepare_image(&source)?;
+            encode_png(&decoded)?
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(json!({
+        "type": "input_image",
+        "image_url": format!("data:image/png;base64,{}", STANDARD.encode(bytes)),
+        "detail": "original"
+    }))
 }
 
 pub fn project(value: &mut Value, audio_supported: bool) -> Result<()> {
@@ -369,7 +398,7 @@ pub fn project(value: &mut Value, audio_supported: bool) -> Result<()> {
         part if item_type(part) == Some("radar_media") => {
             let media: Media = serde_json::from_value(part["media"].clone())?;
             *part = if let Some(prepared) = &media.prepared {
-                json!({"type":"input_image", "image_url":data_url(prepared, "image/png")?, "detail":"original"})
+                project_image(prepared, &media.path)?
             } else if audio_supported {
                 match media.data_url() {
                     Ok(url) => json!({"type":"input_audio", "audio_url":url}),
@@ -659,6 +688,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read(&m.path).unwrap(), original);
         assert_eq!((m.width, m.height), (7, 3));
         let mut wire = json!({"type":"custom_tool_call_output","call_id":"test","output":[{"type":"input_text","text":"before"},{"type":"radar_media","media":m}]});
+        let history = wire.clone();
         project(&mut wire, false).unwrap();
         assert_eq!(wire["output"][1]["type"], "input_image");
         assert_eq!(wire["output"][1]["detail"], "original");
@@ -674,6 +704,22 @@ pub(crate) mod tests {
             [62, 83, 47, 0]
         );
         assert!(!wire.to_string().contains("radar_media"));
+        fs::remove_file(m.prepared.as_ref().unwrap()).unwrap();
+        let mut rebuilt = history.clone();
+        project(&mut rebuilt, false).unwrap();
+        assert_eq!(rebuilt, wire);
+        fs::remove_file(&m.path).unwrap();
+        let mut missing = history;
+        project(&mut missing, false).unwrap();
+        assert_eq!(missing["output"][0]["text"], "before");
+        let notice = &missing["output"][1];
+        assert_eq!(notice["type"], "input_text");
+        assert!(
+            notice["text"]
+                .as_str()
+                .unwrap()
+                .contains(m.path.to_str().unwrap())
+        );
     }
     #[test]
     fn raw_pcm_and_video_with_sound_are_preserved_but_not_emitted_as_audio() {
@@ -707,7 +753,8 @@ pub(crate) mod tests {
         let last = store.image(&gif()).unwrap();
         let history = vec![
             json!({"type":"custom_tool_call_output","output":[{"type":"radar_media","media":first}]}),
-            json!({"type":"notice","output":[{"type":"radar_media","media":audio}]}),
+            json!({"type":"custom_tool_call_output","output":[{"type":"radar_media","media":audio}]}),
+            json!({"type":"notice","output":[{"type":"radar_media","media":last}]}),
             json!({"type":"custom_tool_call_output","output":[{"type":"radar_media","media":last}]}),
         ];
         assert_eq!(

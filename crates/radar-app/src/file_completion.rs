@@ -834,11 +834,27 @@ mod tests {
         assert!(!c.is_open());
         c.edited(&editor);
         assert!(!c.is_open());
+        let mut editor = text_editor::Content::with_text("@rea");
+        editor.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        c.edited(&editor);
+        c.update(
+            Message::Results(Response {
+                request: c.request,
+                paths: vec!["@README.md".into()],
+                ..Response::default()
+            }),
+            &mut editor,
+        );
+        let accept = c.enter().unwrap();
+        assert!(matches!(accept, Message::Accept { path: Some(_), .. }));
         c.workspace(
             Some(("other".into(), root.path().into())),
             cache.path().into(),
         )
         .unwrap();
         assert!(!c.is_open());
+        let mut draft = text_editor::Content::with_text("another draft");
+        assert!(!c.update(accept, &mut draft));
+        assert_eq!(draft.text(), "another draft");
     }
 }

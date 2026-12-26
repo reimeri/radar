@@ -388,17 +388,12 @@ fn trend(
     .align_y(Center)
     .wrap()
     .vertical_spacing(6);
-    let date_format = if app.activity_panel.period == 365 {
-        "%b %-d, %Y"
-    } else {
-        "%b %-d"
-    };
     column![
         bars,
         axis(
-            periods[0].0.format(date_format).to_string(),
-            String::new(),
-            periods.last().unwrap().1.format(date_format).to_string()
+            app.activity_panel.period,
+            periods[0].0,
+            periods.last().unwrap().1
         ),
         labels,
     ]

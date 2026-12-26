@@ -407,13 +407,7 @@ mod tests {
         let task = cache.prepare(&mut recent, Some(("first", dir.path())), one_url());
         let stale_generation = cache.slots["image.gif"].generation;
         finish(&mut cache, task).await;
-        let loaded = cache.slots["image.gif"]
-            .result
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .clone();
+        let loaded = cache.loaded("image.gif").unwrap();
         assert_eq!(&*loaded.bytes, include_bytes!("fixtures/media.gif"));
         assert_eq!((loaded.width, loaded.height), (96, 64));
         let task = cache.prepare(&mut recent, Some(("first", dir.path())), one_url());
@@ -442,7 +436,7 @@ mod tests {
         cache.retry("image.gif");
         let task = cache.prepare(&mut recent, Some(("second", dir.path())), one_url());
         finish(&mut cache, task).await;
-        assert!(cache.slots["image.gif"].result.as_ref().unwrap().is_ok());
+        assert!(cache.loaded("image.gif").is_some());
         let _ = cache.prepare(&mut recent, None, HashMap::new());
         assert!(cache.slots.is_empty());
         let task = cache.prepare(&mut recent, Some(("second", dir.path())), one_url());
@@ -666,28 +660,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn geometry_survives_session_eviction_without_reusing_pixels_or_other_workspaces() {
+    #[tokio::test]
+    async fn geometry_survives_session_eviction_without_reusing_pixels_or_other_workspaces() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("image.gif"),
+            include_bytes!("fixtures/media.gif"),
+        )
+        .unwrap();
         let mut cache = Cache::default();
         let mut recent = RecentPreviews::default();
-        let _task = cache.prepare(
-            &mut recent,
-            Some(("first", Path::new("/workspace/a"))),
-            one_url(),
-        );
+        let task = cache.prepare(&mut recent, Some(("first", dir.path())), one_url());
         let old = cache.slots["image.gif"].generation;
-        cache.update(Message::Dimensions {
-            url: "image.gif".into(),
-            generation: old,
-            dimensions: (900, 300),
-        });
+        finish(&mut cache, task).await;
+        assert!(cache.loaded("image.gif").is_some());
         let expected = layout(&cache, 500.);
         let _task = cache.prepare(&mut recent, None, HashMap::new());
-        let _task = cache.prepare(
-            &mut recent,
-            Some(("second", Path::new("/workspace/a"))),
-            one_url(),
-        );
+        let _task = cache.prepare(&mut recent, Some(("second", dir.path())), one_url());
         assert_eq!(layout(&cache, 500.), expected);
         assert!(
             cache.loaded("image.gif").is_none(),
@@ -715,11 +704,7 @@ mod tests {
             dimensions: (50, 150),
         });
         let _task = cache.prepare(&mut recent, None, HashMap::new());
-        let _task = cache.prepare(
-            &mut recent,
-            Some(("first", Path::new("/workspace/a"))),
-            one_url(),
-        );
+        let _task = cache.prepare(&mut recent, Some(("first", dir.path())), one_url());
         assert_eq!(layout(&cache, 500.), expected);
     }
 

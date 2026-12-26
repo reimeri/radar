@@ -337,25 +337,26 @@ async fn session_menu_targets_the_clicked_session_and_releases_deleted_output() 
     stored_session(&mut app, path).await;
     let second = app.selected.clone().unwrap();
     let h = app.harness.as_ref().unwrap().clone();
-    h.edit(&first, |s| {
-        s.entries.push(Entry {
-            id: "long-tool".into(),
-            text: String::new(),
-            kind: EntryKind::Tool {
-                name: "exec".into(),
-                input: "code".into(),
-                output: "long output".repeat(10000),
-                complete: true,
-                failed: false,
-                command_status: None,
-                cell_id: None,
-                parent: None,
-                media: vec![],
-                web: None,
-            },
-        })
-    })
-    .unwrap();
+    let tool = |id: &str| Entry {
+        id: id.into(),
+        text: String::new(),
+        kind: EntryKind::Tool {
+            name: "exec".into(),
+            input: "code".into(),
+            output: "long output".repeat(10000),
+            complete: true,
+            failed: false,
+            command_status: None,
+            cell_id: None,
+            parent: None,
+            media: vec![],
+            web: None,
+        },
+    };
+    h.edit(&first, |s| s.entries.push(tool("long-tool")))
+        .unwrap();
+    h.edit(&second, |s| s.entries.push(tool("second-tool")))
+        .unwrap();
     dispatch(&mut app, Message::Select(first.clone())).await;
     dispatch(&mut app, Message::ToggleEntry("long-tool".into())).await;
     assert!(app.outputs.contains_key("long-tool"));
@@ -364,11 +365,8 @@ async fn session_menu_targets_the_clicked_session_and_releases_deleted_output() 
     dispatch(&mut app, Message::ToggleEntry("long-tool".into())).await;
     dispatch(&mut app, Message::Select(second.clone())).await;
     assert!(app.outputs.is_empty());
-    dispatch(
-        &mut app,
-        Message::SessionMenu(first.clone(), iced::Point::new(120., 230.)),
-    )
-    .await;
+    let menu = Message::SessionMenu(first.clone(), iced::Point::new(120., 230.));
+    dispatch(&mut app, menu.clone()).await;
     dispatch(
         &mut app,
         Message::Editor(text_editor::Action::Edit(text_editor::Edit::Insert('x'))),
@@ -387,29 +385,19 @@ async fn session_menu_targets_the_clicked_session_and_releases_deleted_output() 
         h.load(&first).unwrap().snapshot().title,
         "Renamed other session"
     );
-    dispatch(
-        &mut app,
-        Message::SessionMenu(first.clone(), iced::Point::new(120., 230.)),
-    )
-    .await;
+    dispatch(&mut app, menu.clone()).await;
     assert_eq!(
         copied_text(app.update(Message::CopySessionId(first.clone()))).await,
         first
     );
     assert!(app.context_menu.is_none());
     assert_eq!(app.selected.as_deref(), Some(second.as_str()));
-    dispatch(
-        &mut app,
-        Message::SessionMenu(first.clone(), iced::Point::new(120., 230.)),
-    )
-    .await;
+    dispatch(&mut app, menu.clone()).await;
     dispatch(&mut app, Message::CloseMenu).await;
     assert!(app.context_menu.is_none());
-    dispatch(
-        &mut app,
-        Message::SessionMenu(first.clone(), iced::Point::new(120., 230.)),
-    )
-    .await;
+    dispatch(&mut app, Message::ToggleEntry("second-tool".into())).await;
+    assert!(app.outputs.contains_key("second-tool"));
+    dispatch(&mut app, menu).await;
     let unrelated = "missing file";
     dispatch(&mut app, Message::External(Err(unrelated.into()))).await;
     dispatch(&mut app, Message::Delete(first.clone())).await;
@@ -431,7 +419,7 @@ async fn session_menu_targets_the_clicked_session_and_releases_deleted_output() 
     dispatch(&mut app, Message::Confirm).await;
     assert!(h.get(&first).is_none());
     assert_eq!(app.selected.as_deref(), Some(second.as_str()));
-    assert!(app.outputs.is_empty());
+    assert!(app.outputs.contains_key("second-tool"));
     dispatch(
         &mut app,
         Message::Editor(text_editor::Action::Edit(text_editor::Edit::Insert('d'))),
@@ -440,6 +428,7 @@ async fn session_menu_targets_the_clicked_session_and_releases_deleted_output() 
     dispatch(&mut app, Message::Delete(second)).await;
     dispatch(&mut app, Message::Confirm).await;
     assert!(app.selected.is_none());
+    assert!(app.outputs.is_empty());
     assert!(app.editor.text().is_empty());
     assert!(app.error.is_none());
 }

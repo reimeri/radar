@@ -989,7 +989,6 @@ impl<'a> markdown::Viewer<'a, Action> for DocumentViewer<'a> {
                 .into();
         }
         let active = self.0.inline.get(url);
-        let action = Action::ShowImage(url.clone());
         let body: Element<'_, Action> = match active.map(|i| &i.result) {
             Some(Some(Ok(handle))) => {
                 let picture = theme::button(
@@ -1021,7 +1020,7 @@ impl<'a> markdown::Viewer<'a, Action> for DocumentViewer<'a> {
         };
         theme::button(body)
             .style(theme::text_button)
-            .on_press(action)
+            .on_press(Action::ShowImage(url.clone()))
             .into()
     }
 }

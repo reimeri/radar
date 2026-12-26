@@ -54,9 +54,6 @@ pub enum Action {
     Patch(PathBuf, u64, Result<Arc<Patch>, String>),
     Page(Option<PathBuf>, usize),
 }
-fn msg(a: Action) -> Message {
-    Message::Changes(a)
-}
 
 impl App {
     pub(super) fn store_git(&mut self, path: PathBuf, info: Option<Info>) {
@@ -177,7 +174,7 @@ impl App {
                 .await
                 .map(Arc::new)
                 .map_err(|e| format!("{e:#}; will retry automatically."));
-            msg(Action::Patch(path, id, result))
+            Message::Changes(Action::Patch(path, id, result))
         })
         .abortable();
         detail.task = Some(handle.abort_on_drop());
@@ -333,7 +330,7 @@ impl App {
                     theme::text_button(t, status)
                 }
             })
-            .on_press(msg(Action::File(path.to_owned())));
+            .on_press(Message::Changes(Action::File(path.to_owned())));
         let button = tooltip(
             button,
             text(format!("{} · {}", file.status.label(), path.display())).size(12),
@@ -581,7 +578,7 @@ fn counts<'a>(added: u64, removed: u64, colors: &theme::Colors) -> Element<'a, M
     .into()
 }
 fn pager(path: Option<&Path>, n: usize, pages: usize) -> Element<'static, Message> {
-    let action = |n| msg(Action::Page(path.map(Path::to_owned), n));
+    let action = |n| Message::Changes(Action::Page(path.map(Path::to_owned), n));
     row![
         theme::button(Icon::ChevronUp.view(14.))
             .style(theme::text_button)

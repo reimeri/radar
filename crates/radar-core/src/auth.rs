@@ -34,6 +34,11 @@ pub struct Credentials {
     pub email: Option<String>,
 }
 impl Credentials {
+    fn service_error(&self, bytes: &[u8]) -> String {
+        let secrets = [self.access_token.as_bytes(), self.refresh_token.as_bytes()];
+        service_error(&crate::output::redact(bytes.to_vec(), &secrets))
+    }
+
     fn is_fresh(&self) -> bool {
         self.expires_at > now() + 90
     }
@@ -168,17 +173,9 @@ impl Auth {
         let status = response.status();
         let bytes = response.bytes().await?;
         if !status.is_success() {
-            let secrets = [
-                current.access_token.as_bytes(),
-                current.refresh_token.as_bytes(),
-            ];
-            let mut redacted = Vec::new();
-            crate::output::redact_prefix(&mut bytes.to_vec(), &secrets, true, |part| {
-                redacted.extend_from_slice(part)
-            });
             bail!(
                 "ChatGPT login refresh failed ({status}). Sign in again in Settings. {}",
-                service_error(&redacted)
+                current.service_error(&bytes)
             );
         }
         let credentials = parse_tokens(serde_json::from_slice(&bytes)?, Some(&current))?;
@@ -508,9 +505,8 @@ mod tests {
             )
             .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut auth = Auth::new(store.clone()).unwrap();
-        Arc::get_mut(&mut auth).unwrap().issuer =
-            format!("http://{}", listener.local_addr().unwrap());
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let auth = Auth::fixture(store.clone(), issuer);
         let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
@@ -540,9 +536,8 @@ mod tests {
     async fn oauth_rejects_wrong_state_then_accepts_valid_callback_and_persists_login() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().into()).unwrap();
-        let mut auth = Auth::new(store.clone()).unwrap();
         let (url,mut requests,server)=crate::test_support::server(vec![(200,r#"{"access_token":"access","refresh_token":"refresh","expires_in":3600,"token_type":"Bearer"}"#.into())]).await;
-        Arc::get_mut(&mut auth).unwrap().issuer = url;
+        let auth = Auth::fixture(store.clone(), url);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let login = Login {

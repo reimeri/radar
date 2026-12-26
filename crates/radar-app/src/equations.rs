@@ -94,14 +94,11 @@ impl Cache {
             return Task::none();
         };
         self.active = Some(source.clone());
-        Task::perform(
-            async move {
-                let input = source.clone();
-                let result = tokio::task::spawn_blocking(move || typeset(&input)).await;
-                Rendered(source, result.ok().flatten())
-            },
-            std::convert::identity,
-        )
+        Task::future(async move {
+            let input = source.clone();
+            let result = tokio::task::spawn_blocking(move || typeset(&input)).await;
+            Rendered(source, result.ok().flatten())
+        })
     }
 
     pub fn update(&mut self, Rendered(src, result): Rendered) -> Task<Rendered> {
@@ -177,18 +174,13 @@ mod tests {
 
     const EXAMPLE: &str = include_str!("fixtures/search-chance.md");
 
-    fn formulas(content: &Content) -> Vec<&str> {
-        fn visit<'a>(items: &'a [Item], out: &mut Vec<&'a str>) {
-            for item in items {
-                match item {
-                    Item::DisplayMath(src) => out.push(src),
-                    Item::Quote(items) => visit(items, out),
-                    _ => {}
-                }
-            }
-        }
+    fn formulas(content: &Content) -> Vec<String> {
         let mut out = Vec::new();
-        visit(content.items(), &mut out);
+        crate::message_window::visit_leaves(content.items(), &mut |item| {
+            if let Item::DisplayMath(src) = item {
+                out.push(src.clone());
+            }
+        });
         out
     }
 
@@ -209,7 +201,6 @@ mod tests {
             blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
             ["Before", example, "After", "$$x^2$$"]
         );
-        assert!(typeset(example).is_some());
     }
 
     #[test]

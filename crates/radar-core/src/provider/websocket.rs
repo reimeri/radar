@@ -1,5 +1,4 @@
 use super::*;
-use crate::history::History;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::HeaderMap;
 use std::{collections::HashMap, sync::Mutex};
@@ -1014,10 +1013,12 @@ mod tests {
             session.input.extend(response.output);
             session.input.push(result.clone());
             std::fs::rename(&image_path, &parked).unwrap();
+            std::fs::create_dir(&image_path).unwrap();
             provider
                 .respond(&session, "fixture", &mut routing, &cancel, &|_| {})
                 .await
                 .unwrap();
+            std::fs::remove_dir(&image_path).unwrap();
             std::fs::rename(&parked, &image_path).unwrap();
             session.input.push(question.clone());
             let mut routing = TurnRouting::default();
@@ -1028,9 +1029,7 @@ mod tests {
                     .unwrap();
             }
         };
-        {
-            tokio::join!(client, fixture);
-        };
+        tokio::join!(client, fixture);
         server.abort();
     }
 }

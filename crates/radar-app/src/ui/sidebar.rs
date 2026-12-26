@@ -2,7 +2,6 @@ use super::*;
 use crate::session_wave;
 use iced::widget::column;
 
-#[derive(Clone)]
 pub(super) enum SidebarRow {
     Heading(Section, usize),
     Session(usize, SessionStatus),
@@ -384,7 +383,6 @@ impl App {
                     const BADGE_SIZE: f32 = 16.;
                     let (project, badge) = self.sidebar_project_label(&session.project, BADGE_SIZE);
                     let status = *status;
-                    let age = age(session.updated);
                     let project_line = |leading, trailing: Element<'static, Message>| {
                         row![
                             leading,
@@ -412,7 +410,7 @@ impl App {
                             .center_y(crate::session_action::HEIGHT)
                             .into()
                         } else {
-                            crate::session_action::age(age.clone())
+                            crate::session_action::age(age(session.updated))
                         };
                         project_line(badge, trailing).into()
                     };
@@ -470,7 +468,7 @@ impl App {
                         .align_y(iced::Center);
                         crate::session_action::row(
                             content,
-                            line(crate::session_action::age(age)),
+                            line(crate::session_action::age(age(session.updated))),
                             line(actions.into()),
                         )
                     } else {

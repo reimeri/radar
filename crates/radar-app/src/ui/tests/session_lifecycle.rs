@@ -74,15 +74,7 @@ async fn escape_dismisses_ui_before_stopping_only_the_selected_running_agent() {
     let h = app.harness.clone().unwrap();
     let selected = h.get(app.selected.as_ref().unwrap()).unwrap();
     let other = h.insert(Session::new(path, &app.catalog.settings));
-    let escape = Message::Event(iced::Event::Keyboard(keyboard::Event::KeyPressed {
-        key: keyboard::Key::Named(keyboard::key::Named::Escape),
-        modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
-        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Escape),
-        location: keyboard::Location::Standard,
-        modifiers: keyboard::Modifiers::empty(),
-        text: None,
-        repeat: false,
-    }));
+    let escape = escape(false);
     let idle_status = selected.status();
     dispatch(&mut app, escape.clone()).await;
     assert_eq!(selected.status(), idle_status);
@@ -216,7 +208,7 @@ async fn pending_transitions_block_stale_edits_autosaves_and_measurements() {
 }
 
 #[tokio::test]
-async fn shutdown_waits_for_submission_and_reports_catalog_failure() {
+async fn shutdown_waits_for_submission_and_stops_running_agents() {
     let mut app = app();
     let path = app.smoke_dir.clone().unwrap();
     dispatch(&mut app, Message::Create(path)).await;

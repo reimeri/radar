@@ -61,10 +61,11 @@ fn worktree_profile_uses_registered_checkout_and_relative_project() {
         profile_key(&main.join("app")).unwrap()
     );
     let plain = tempfile::tempdir().unwrap();
-    assert_eq!(
-        profile_key(plain.path()).unwrap(),
-        profile_key(plain.path()).unwrap()
-    );
+    let alias = home.path().join("alias");
+    std::os::unix::fs::symlink(plain.path(), &alias).unwrap();
+    let key = profile_key(plain.path()).unwrap();
+    assert_ne!(key, profile_key(home.path()).unwrap());
+    assert_eq!(key, profile_key(&alias).unwrap());
 }
 async fn fixture() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -276,9 +277,7 @@ async fn native_browser_session_lifecycle() {
     fresh.browser.shutdown().unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires packaged CEF helper and Linux renderer sandbox; run just browser-smoke"]
-async fn native_browser_responsive_accessibility_and_waits() -> Result<()> {
+fn visible_session() -> Result<(tempfile::TempDir, AgentTab)> {
     let dir = tempfile::tempdir()?;
     let store = crate::store::Store::open(dir.path().join("state"))?;
     let session = crate::store::Session::new(dir.path().to_owned(), &Default::default());
@@ -288,6 +287,14 @@ async fn native_browser_responsive_accessibility_and_waits() -> Result<()> {
         id: session.id,
         project: dir.path().into(),
     };
+    tab.browser.show(&tab.id, &tab.project)?;
+    Ok((dir, tab))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires packaged CEF helper and Linux renderer sandbox; run just browser-smoke"]
+async fn native_browser_responsive_accessibility_and_waits() -> Result<()> {
+    let (_dir, tab) = visible_session()?;
     let server = fixture().await;
     let page = format!("{server}/mobile");
     let dest = format!("{server}/guide");
@@ -304,7 +311,6 @@ async fn native_browser_responsive_accessibility_and_waits() -> Result<()> {
             .unwrap()
             .to_owned()
     };
-    tab.browser.show(&tab.id, &tab.project)?;
     tab.browser.user(
         &tab.id,
         UserCommand::Size {
@@ -435,16 +441,7 @@ fn oversized_snapshot_is_complete_private_json() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires packaged CEF helper and Linux renderer sandbox; run just browser-smoke"]
 async fn native_browser_main_world_evaluation() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let store = crate::store::Store::open(dir.path().join("state"))?;
-    let session = crate::store::Session::new(dir.path().to_owned(), &Default::default());
-    store.save_session(&session)?;
-    let tab = AgentTab {
-        browser: Browser::new(store)?,
-        id: session.id,
-        project: dir.path().into(),
-    };
-    tab.browser.show(&tab.id, &tab.project)?;
+    let (_dir, tab) = visible_session()?;
     let url = format!("{}/eval", fixture().await);
     act(&tab, json!({"action":"navigate","url":url})).await?;
     act(&tab, json!({"action":"wait","role":"button","name":"Run"})).await?;

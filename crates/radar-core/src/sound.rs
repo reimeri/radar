@@ -458,12 +458,16 @@ mod tests {
                 );
             }
             replies.push(json!({"content":content,"isError":false}));
+            let (received, mut downloads) = tokio::sync::mpsc::unbounded_channel();
             let server = tokio::spawn(async move {
                 let mut requests = Vec::new();
                 for result in replies {
                     let (mut socket, _) = listener.accept().await.unwrap();
                     let request = read_request(&mut socket).await;
-                    assert_eq!(header(&request, "authorization"), Some("Bearer fixture"));
+                    assert_eq!(
+                        header(&request, "authorization"),
+                        Some("Bearer fixture-access")
+                    );
                     let body: Value =
                         serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
                     let reply =
@@ -474,7 +478,9 @@ mod tests {
                 for bytes in [wav.as_slice(), b"state"] {
                     let (mut socket, _) = listener.accept().await.unwrap();
                     let request = read_request(&mut socket).await;
-                    if request.starts_with("GET ") {
+                    let is_download = request.starts_with("GET ");
+                    received.send(is_download).unwrap();
+                    if is_download {
                         assert!(header(&request, "authorization").is_none());
                         socket
                             .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
@@ -501,6 +507,8 @@ mod tests {
                 Ok(())
             });
             let (result,media)=sound.call("sound__generate_audio",r#"{"caption":{"description":"click"},"seconds":1.2,"output_path":"cue.wav","mp3":false}"#,&CancellationToken::new(),"request",&observer).await?;
+            assert!(downloads.try_recv()?);
+            assert_eq!(downloads.try_recv()?, !missing);
             let requests = server.await?;
             assert_eq!(
                 requests[3]["params"],

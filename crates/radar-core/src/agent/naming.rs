@@ -51,7 +51,7 @@ impl Harness {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{completed, gated_server};
+    use crate::test_support::{completed, gated_server, until};
 
     fn answer(text: &str) -> (u16, String) {
         (
@@ -60,13 +60,6 @@ mod tests {
                 json!([{"type":"message", "role":"assistant", "id":"answer", "phase":"final_answer", "content":[{"type":"output_text", "text":text}]}]),
             ),
         )
-    }
-
-    async fn until(h: &Harness, condition: impl Fn() -> bool) {
-        let mut changes = h.subscribe();
-        while !condition() {
-            changes.changed().await.unwrap();
-        }
     }
 
     #[tokio::test]
@@ -117,14 +110,14 @@ mod tests {
                     reply.send(answer("Main response")).unwrap();
                 }
             }
-            until(&h, || !c.is_turn_active()).await;
+            until(h.subscribe(), || !c.is_turn_active()).await;
             assert!(!c.idle_body());
             assert_eq!(c.status(), ConversationStatus::Completed);
             let main_output = crate::test_support::activity(&store).totals.tokens.output;
             assert!(main_output > 0);
             let fallback = c.snapshot().title;
             assert_eq!(fallback, "Diagnose λ cache corruption");
-            h.evict_inactive(None).unwrap();
+            h.evict_inactive().unwrap();
             assert!(
                 h.get(&id).is_some(),
                 "pending naming must prevent stale detached writes"
@@ -146,7 +139,7 @@ mod tests {
                     _ => answer("Repair λ cache corruption"),
                 })
                 .unwrap();
-            until(&h, || c.idle_body()).await;
+            until(h.subscribe(), || c.idle_body()).await;
             assert_eq!(
                 crate::test_support::activity(&store).totals.tokens.output,
                 main_output,
@@ -179,7 +172,7 @@ mod tests {
                 if scenario != "rename" {
                     assert_eq!(saved.draft.text, "Unsent draft must survive");
                 }
-                h.evict_inactive(None).unwrap();
+                h.evict_inactive().unwrap();
                 let c = h.load(&id).unwrap();
                 assert_eq!(c.snapshot().title, expected);
                 h.send(
@@ -194,7 +187,7 @@ mod tests {
                     serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
                 assert_ne!(body["tools"], json!([]), "later messages must not rename");
                 reply.send(answer("Second response")).unwrap();
-                until(&h, || !c.is_turn_active()).await;
+                until(h.subscribe(), || !c.is_turn_active()).await;
                 assert_eq!(store.load_session(&id).unwrap().title, expected);
             }
             assert!(requests.try_recv().is_err());

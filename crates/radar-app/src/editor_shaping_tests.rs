@@ -48,33 +48,21 @@ fn shape(fonts: &mut cosmic::FontSystem, value: &str) -> cosmic::Buffer {
 fn preferred_fallback_accepts_nearby_weight_and_font_changes_invalidate_shaping() {
     let (mut fonts, preferred, decoy) = font_fixture();
     let value = "لَا";
-    let buffer = shape(&mut fonts, value);
-    let glyphs: Vec<_> = buffer.layout_runs().flat_map(|run| run.glyphs).collect();
-    assert!(!glyphs.is_empty());
-    assert!(
-        glyphs
-            .iter()
-            .all(|glyph| glyph.glyph_id != 0 && glyph.font_id == preferred)
-    );
+    let assert_face = |buffer: cosmic::Buffer, expected| {
+        let glyphs: Vec<_> = buffer.layout_runs().flat_map(|run| run.glyphs).collect();
+        assert!(!glyphs.is_empty());
+        assert!(
+            glyphs
+                .iter()
+                .all(|glyph| glyph.glyph_id != 0 && glyph.font_id == expected)
+        );
+    };
+    assert_face(shape(&mut fonts, value), preferred);
     let face = fonts.db().face(preferred).unwrap().clone();
     fonts.db_mut().remove_face(preferred);
-    let buffer = shape(&mut fonts, value);
-    assert!(
-        buffer
-            .layout_runs()
-            .flat_map(|run| run.glyphs)
-            .all(|glyph| glyph.glyph_id != 0 && glyph.font_id == decoy),
-        "cached shaping must not retain a removed fallback face"
-    );
+    assert_face(shape(&mut fonts, value), decoy);
     let restored = fonts.db_mut().push_face_info(face);
-    let buffer = shape(&mut fonts, value);
-    assert!(
-        buffer
-            .layout_runs()
-            .flat_map(|run| run.glyphs)
-            .all(|glyph| glyph.glyph_id != 0 && glyph.font_id == restored),
-        "a previously absent fallback family must become selectable"
-    );
+    assert_face(shape(&mut fonts, value), restored);
 }
 
 #[test]
@@ -142,9 +130,9 @@ fn cached_shaping_matches_fresh_for_bidi_clusters_attributes_and_wraps() {
         for weight in [cosmic::Weight::NORMAL, cosmic::Weight::BOLD] {
             let attrs = cosmic::Attrs::new().weight(weight).metadata(17);
             let layout = |fonts: &mut cosmic::FontSystem| {
-                let mut buffer = shape(fonts, value);
-                buffer.set_text(fonts, value, &attrs, cosmic::Shaping::Advanced, None);
+                let mut buffer = cosmic::Buffer::new(fonts, cosmic::Metrics::new(16., 24.));
                 buffer.set_size(fonts, Some(60.), Some(600.));
+                buffer.set_text(fonts, value, &attrs, cosmic::Shaping::Advanced, None);
                 buffer
                     .layout_runs()
                     .map(|run| {
@@ -165,8 +153,16 @@ fn cached_shaping_matches_fresh_for_bidi_clusters_attributes_and_wraps() {
                     .collect::<Vec<_>>()
             };
             let warm = layout(&mut fonts);
-            fonts.shape_run_cache = cosmic::ShapeRunCache::default();
+            let shared = std::mem::take(&mut fonts.shape_run_cache);
             let cold = layout(&mut fonts);
+            fonts.shape_run_cache = cosmic::ShapeRunCache::default();
+            shape(&mut fonts, value);
+            assert_eq!(
+                layout(&mut fonts),
+                cold,
+                "default attributes must not contaminate cached shaping: {value}"
+            );
+            fonts.shape_run_cache = shared;
             assert_eq!(
                 warm, cold,
                 "cache must preserve direction, clusters and attributes: {value}"

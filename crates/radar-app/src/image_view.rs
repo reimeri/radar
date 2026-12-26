@@ -742,15 +742,7 @@ mod tests {
         mouse,
     };
 
-    #[tokio::test]
-    async fn zoom_waits_for_gpu_ready_and_closing_releases_the_image() {
-        use iced::{
-            advanced::image::Renderer as _,
-            futures::{FutureExt, StreamExt},
-        };
-        let bytes = Arc::new(include_bytes!("fixtures/media.png").to_vec());
-        let dimensions = radar_core::media::image_dimensions(&bytes).unwrap();
-        let natural = Size::new(dimensions.0 as f32, dimensions.1 as f32);
+    fn preview_source() -> crate::image_transition::Source {
         let preview = image::Handle::from_rgba(48, 32, vec![255; 48 * 32 * 4]);
         let message = crate::image_transition::tests::activate(
             crate::image_transition::preview(
@@ -764,9 +756,21 @@ mod tests {
         let crate::ui::Message::OpenImage(_, Some(source)) = message else {
             panic!("image activation")
         };
+        source
+    }
+
+    #[tokio::test]
+    async fn zoom_waits_for_gpu_ready_and_closing_releases_the_image() {
+        use iced::{
+            advanced::image::Renderer as _,
+            futures::{FutureExt, StreamExt},
+        };
+        let bytes = Arc::new(include_bytes!("fixtures/media.png").to_vec());
+        let dimensions = radar_core::media::image_dimensions(&bytes).unwrap();
+        let natural = Size::new(dimensions.0 as f32, dimensions.1 as f32);
         let mut viewer = Viewer::default();
         let task = viewer.open_bytes(bytes);
-        viewer.animate_from(source, natural, false);
+        viewer.animate_from(preview_source(), natural, false);
         let mut stream = iced_runtime::task::into_stream(task).unwrap();
         let Some(iced_runtime::Action::Image(iced_runtime::image::Action::Allocate(
             handle,
@@ -820,6 +824,11 @@ mod tests {
         for close_before_ready in [false, true] {
             let mut viewer = Viewer::default();
             let task = viewer.open_bytes(Arc::new(include_bytes!("fixtures/media.png").to_vec()));
+            viewer.animate_from(preview_source(), Size::new(48., 32.), false);
+            assert!(
+                !iced_runtime::futures::subscription::into_recipes(viewer.subscription())
+                    .is_empty()
+            );
             let mut stream = iced_runtime::task::into_stream(task).unwrap();
             let Some(iced_runtime::Action::Image(iced_runtime::image::Action::Allocate(
                 handle,
@@ -879,11 +888,7 @@ mod tests {
             )
             .size();
         let mut ui = iced_runtime::UserInterface::build(
-            crate::pointer_input::pointer_input(
-                viewer.attachment(&media, crate::ui::Message::RemoveAttachment(3, 17)),
-                false,
-                Default::default(),
-            ),
+            crate::pointer_input::pointer_input(view, false, Default::default()),
             size,
             iced_runtime::user_interface::Cache::new(),
             &mut renderer,
@@ -1004,7 +1009,7 @@ mod tests {
         let picture = node.children()[0].bounds();
         let playback = node.children()[1].bounds();
         let mut ui = iced_runtime::UserInterface::build(
-            viewer.view("image.gif".into(), "96 × 64 · 123 bytes".into(), 800., 600.),
+            view,
             Size::new(800., 600.),
             iced_runtime::user_interface::Cache::new(),
             &mut renderer,
@@ -1060,14 +1065,10 @@ mod tests {
         let _task = viewer.prepare(&mut recent, std::slice::from_ref(&media));
         let _task = viewer.prepare(&mut recent, &[]);
         let _ = viewer.update(Message::Thumbnail(
-            media.thumbnail.unwrap(),
+            media.thumbnail.clone().unwrap(),
             Some(Ok(handle.clone())),
         ));
         assert!(viewer.thumbnails.is_empty());
-        let dir = tempfile::tempdir().unwrap();
-        let media = radar_core::media::MediaStore::new(dir.path().into())
-            .image(include_bytes!("fixtures/media.png"))
-            .unwrap();
         let _task = viewer.prepare(&mut recent, std::slice::from_ref(&media));
         let _task = viewer.prepare(&mut recent, &[]);
         let _task = viewer.prepare(&mut recent, std::slice::from_ref(&media));

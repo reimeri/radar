@@ -73,7 +73,7 @@ async fn selected_skill_is_user_content_and_catalog_changes_append_after_reload(
     );
     req.reply.send(completed(json!([]))).unwrap();
     until(h.subscribe(), || !h.get(&id).unwrap().is_turn_active()).await;
-    h.evict_inactive(None)?;
+    h.evict_inactive()?;
     let saved = h.store.load_session(&id)?;
     assert_eq!(saved.entries[0].text, "Use $project/release/release");
     assert_eq!(
@@ -225,7 +225,7 @@ async fn project_guidance_changes_append_and_compaction_keeps_only_the_current_v
         }
         previous.push(response);
         until(h.subscribe(), || !h.get(&id).unwrap().is_turn_active()).await;
-        h.evict_inactive(None).unwrap();
+        h.evict_inactive().unwrap();
     }
     server.abort();
 }
@@ -269,7 +269,7 @@ async fn effort_changes_chain_and_survive_replay_and_compaction() -> Result<()> 
         if turn == 1 {
             h.edit(&id, |s| s.effort = "none".into())?;
         } else if turn == 2 {
-            h.evict_inactive(None)?;
+            h.evict_inactive()?;
         } else if turn == 3 {
             h.edit(&id, |s| {
                 s.model = SOL.id.into();
@@ -368,7 +368,7 @@ async fn filing_persists_retries_and_only_accepted_messages_restore() {
             h.file_session(&c.id, FilingAction::File(kind)).unwrap(),
             FilingOutcome::Applied
         );
-        h.evict_inactive(None).unwrap();
+        h.evict_inactive().unwrap();
         let c = h.load(&c.id).unwrap();
         assert_eq!(c.snapshot().filing, Some(Filing { kind, at: 123 }));
         assert_eq!(c.snapshot().draft.text, "Unsent draft λ");
@@ -524,7 +524,7 @@ fn command_status_tracks_yielded_processes_without_polling() {
         );
         assert_eq!(*command_status, Some(CommandStatus::Running));
         let original_output = output.clone();
-        h.evict_inactive(None).unwrap();
+        h.evict_inactive().unwrap();
         assert!(
             c.snapshot().entries.by_id(&entry_id).is_some(),
             "live commands must stay observable across session switches"
@@ -588,46 +588,40 @@ fn restart_marks_only_live_command_tracking_interrupted() {
         sources: vec![],
         details: "UI-only metadata".into(),
     };
-    session.entries.push(Entry {
-        id: "web-finished".into(),
-        text: String::new(),
-        kind: EntryKind::Tool {
-            name: "web__run".into(),
-            input: "{}".into(),
-            output: "completed text".into(),
-            complete: true,
-            failed: false,
-            command_status: None,
-            cell_id: None,
-            parent: Some("outer".into()),
-            media: vec![],
-            web: Some(metadata.clone()),
-        },
-    });
-    session.entries.push(Entry {
-        id: "web-abandoned".into(),
-        text: String::new(),
-        kind: EntryKind::Tool {
-            name: "web__run".into(),
-            input: "{}".into(),
-            output: String::new(),
-            complete: false,
-            failed: false,
-            command_status: None,
-            cell_id: None,
-            parent: Some("outer".into()),
-            media: vec![],
-            web: None,
-        },
-    });
-    let mut sound = session.entries.by_id("web-abandoned").unwrap().clone();
-    sound.id = "sound-abandoned".into();
-    let EntryKind::Tool { name, output, .. } = &mut sound.kind else {
-        unreachable!()
-    };
-    *name = "sound__generate_audio".into();
-    *output = "audiogen_fixture".into();
-    session.entries.push(sound);
+    for (id, name, output, complete, web) in [
+        (
+            "web-finished",
+            "web__run",
+            "completed text",
+            true,
+            Some(metadata.clone()),
+        ),
+        ("web-abandoned", "web__run", "", false, None),
+        (
+            "sound-abandoned",
+            "sound__generate_audio",
+            "audiogen_fixture",
+            false,
+            None,
+        ),
+    ] {
+        session.entries.push(Entry {
+            id: id.into(),
+            text: String::new(),
+            kind: EntryKind::Tool {
+                name: name.into(),
+                input: "{}".into(),
+                output: output.into(),
+                complete,
+                failed: false,
+                command_status: None,
+                cell_id: None,
+                parent: Some("outer".into()),
+                media: vec![],
+                web,
+            },
+        });
+    }
     session.interrupted = true;
     store.save_session(&session).unwrap();
     let h = Harness::new(store.clone(), store.load().unwrap().1).unwrap();
@@ -903,7 +897,7 @@ async fn async_questionnaire_answers_steer_and_resume_without_replaying_the_tool
     resumed.reply.send(completed(json!([])))?;
     until(h.subscribe(), || !c.is_executing()).await;
     assert!(store.load_session(&id)?.async_questions.is_empty());
-    h.evict_inactive(None)?;
+    h.evict_inactive()?;
     h.send(&id, "follow-up", "Continue".into(), settings)?;
     let next = requests.recv().await.unwrap();
     assert_eq!(
@@ -1013,12 +1007,16 @@ fn evicting_transcript_keeps_completed_cell_results_and_shared_store() {
         "preserved history",
     ));
     let c = h.insert(session);
-    let result=c.code.exec("store('key','retained'); await yield_control(); while (!load('release')) await new Promise(r => setTimeout(r, 1));text('unread result');","parent",&CancellationToken::new()).unwrap();
-    let cell = result
-        .lines()
-        .find_map(|l| l.strip_prefix("Script running with cell ID "))
+    let cell = c
+        .code
+        .exec_output(
+            "store('key','retained'); await yield_control(); while (!load('release')) await new Promise(r => setTimeout(r, 1));text('unread result');",
+            "parent",
+            &CancellationToken::new(),
+        )
         .unwrap()
-        .to_owned();
+        .cell_id
+        .unwrap();
     c.code
         .exec(
             "store('release',true);",
@@ -1031,7 +1029,7 @@ fn evicting_transcript_keeps_completed_cell_results_and_shared_store() {
         .runtime()
         .block_on(c.code.settle_stopped_calls());
     c.code.shell().runtime().block_on(c.code.shell().settled());
-    h.evict_inactive(None).unwrap();
+    h.evict_inactive().unwrap();
     assert!(c.snapshot().entries.is_empty());
     let loaded = h.load(&id).unwrap();
     assert_eq!(loaded.snapshot().entries[0].text, "preserved history");
@@ -1141,7 +1139,15 @@ fn missing_login_preserves_a_message_across_retry_and_restart() {
                 .count(),
             1
         );
-        assert!(snapshot.entries.iter().any(|e| e.text.contains("Sign in")));
+        assert!(snapshot.needs_attention);
+        assert_eq!(
+            snapshot
+                .entries
+                .iter()
+                .filter(|e| matches!(e.kind, EntryKind::Notice))
+                .count(),
+            attempt + 1
+        );
         if attempt == 0 {
             harness.start(&id, Settings::default()).unwrap();
         }
@@ -1164,7 +1170,7 @@ fn repair_does_not_repeat_successful_calls_and_closes_orphans() {
     ]
     .into();
     s.entries.push(Entry {
-        id: "done".into(),
+        id: "interrupted".into(),
         text: String::new(),
         kind: EntryKind::Tool {
             name: "exec".into(),
@@ -1182,12 +1188,17 @@ fn repair_does_not_repeat_successful_calls_and_closes_orphans() {
     repair_calls(&mut s);
     assert_eq!(s.input.len(), 4);
     assert_eq!(s.input[3]["call_id"], "interrupted");
-    assert!(
-        s.input[3]["output"]
-            .as_str()
-            .unwrap()
-            .contains("side effects")
-    );
+    assert_eq!(s.input[3]["type"], "function_call_output");
+    assert_eq!(s.input[3]["output"], INTERRUPTED_CALL);
+    assert_eq!(s.input[1]["output"], "ok");
+    assert!(matches!(
+        s.entries.by_id("interrupted").unwrap().kind,
+        EntryKind::Tool {
+            complete: true,
+            failed: true,
+            ..
+        }
+    ));
     repair_calls(&mut s);
     assert_eq!(s.input.len(), 4);
 }

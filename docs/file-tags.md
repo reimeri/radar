@@ -47,7 +47,9 @@ text without blocking the message or its other attachments.
   `media/<session>/files/` directory, shared with forks until the last owner is deleted;
   OS temporary-file cleanup does not destroy replay data.
   Radar recreates missing temporary copies from those durable bytes when
-  preparing the model request.
+  preparing the model request. If both copies are missing, the model receives
+  a request to ask you to reattach the file. Radar does not substitute the
+  current workspace contents.
 - PNG/JPEG/WebP/GIF data uses the [image attachment limits](images.md#attach-files-to-chat).
   If decoding fails, Radar attaches the complete original as a file instead.
   Image-generation billing is not involved.

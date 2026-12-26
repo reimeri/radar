@@ -464,10 +464,6 @@ mod tests {
     };
     use iced_runtime::{UserInterface, user_interface};
 
-    fn renderer() -> iced::Renderer {
-        crate::test_renderer::new(16.)
-    }
-
     fn divider() -> Element<'static, Message> {
         pointer_input(
             mouse_area(space().width(5).height(200))
@@ -481,7 +477,7 @@ mod tests {
     #[test]
     fn menu_capture_blocks_keyboard_and_ime_from_focused_input() {
         for capture in [false, true] {
-            let mut renderer = renderer();
+            let mut renderer = crate::test_renderer::new(16.);
             let view = pointer_input(
                 iced::widget::text_input("", "")
                     .id("composer")
@@ -537,7 +533,7 @@ mod tests {
 
     #[test]
     fn motion_only_publishes_during_drag_including_same_batch_and_rebuild() {
-        let mut renderer = renderer();
+        let mut renderer = crate::test_renderer::new(16.);
         let bounds = Size::new(600., 400.);
         let mut ui = UserInterface::build(
             divider(),
@@ -637,7 +633,7 @@ mod tests {
                     position: Point::new(150., 60.),
                 }),
             ],
-            mouse::Cursor::Available(start),
+            mouse::Cursor::Available(Point::new(4., 80.)),
             &mut renderer,
             &mut clipboard::Null,
             &mut messages,
@@ -654,7 +650,7 @@ mod tests {
 
     #[test]
     fn scrolled_session_press_uses_window_coordinates_and_preserves_left_click() {
-        let mut renderer = renderer();
+        let mut renderer = crate::test_renderer::new(16.);
         let row = mouse_area(
             iced::widget::button(space().width(180).height(70))
                 .padding(0)

@@ -21,6 +21,7 @@ mod transcript_layout;
 mod worktree_handoff;
 
 use super::*;
+use iced::advanced::widget::Id;
 
 async fn settle_turns(h: &Harness) {
     let mut changes = h.subscribe();
@@ -268,12 +269,7 @@ fn ui_bounds(view: Element<'_, Message>, size: iced::Size) -> UiBounds {
 }
 
 pub(super) fn displayed_text(view: Element<'_, Message>, size: iced::Size) -> String {
-    ui_bounds(view, size)
-        .labels
-        .into_iter()
-        .map(|(text, _)| text)
-        .collect::<Vec<_>>()
-        .concat()
+    ui_bounds(view, size).text_content()
 }
 fn entry_text(app: &App, index: usize) -> String {
     displayed_text(
@@ -328,13 +324,11 @@ fn click_at(
 struct UiBounds {
     browser_page: Option<iced::Rectangle>,
     browser_field: Option<iced::Rectangle>,
-    find_input: Option<iced::Rectangle>,
     composer: Option<iced::Rectangle>,
-    note_editor: Option<iced::Rectangle>,
     focused: Option<iced::advanced::widget::Id>,
     labels: Vec<(String, iced::Rectangle)>,
     containers: Vec<iced::Rectangle>,
-    scrolls: Vec<(iced::advanced::widget::Id, iced::Rectangle)>,
+    scrolls: HashMap<Id, (iced::Rectangle, f32)>,
 }
 impl iced::advanced::widget::Operation for UiBounds {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
@@ -358,14 +352,8 @@ impl iced::advanced::widget::Operation for UiBounds {
         if id == Some(&iced::advanced::widget::Id::new("browser-page")) {
             self.browser_page = Some(bounds);
         }
-        if id == Some(&iced::advanced::widget::Id::new("conversation-find")) {
-            self.find_input = Some(bounds);
-        }
         if id == Some(&iced::advanced::widget::Id::new("composer")) {
             self.composer = Some(bounds);
-        }
-        if id == Some(&iced::advanced::widget::Id::new("project-note")) {
-            self.note_editor = Some(bounds);
         }
         if state.is_focused() {
             self.focused = id.cloned();
@@ -376,11 +364,11 @@ impl iced::advanced::widget::Operation for UiBounds {
         id: Option<&iced::advanced::widget::Id>,
         bounds: iced::Rectangle,
         _: iced::Rectangle,
-        _: iced::Vector,
+        translation: iced::Vector,
         _: &mut dyn iced::advanced::widget::operation::Scrollable,
     ) {
         if let Some(id) = id {
-            self.scrolls.push((id.clone(), bounds));
+            self.scrolls.insert(id.clone(), (bounds, translation.y));
         }
     }
     fn text(
@@ -393,6 +381,10 @@ impl iced::advanced::widget::Operation for UiBounds {
     }
 }
 impl UiBounds {
+    fn text_content(&self) -> String {
+        self.labels.iter().map(|(text, _)| text.as_str()).collect()
+    }
+
     fn leftmost_control(&self) -> iced::Point {
         self.containers
             .iter()
@@ -421,12 +413,10 @@ impl UiBounds {
             .expect("control at row center")
     }
     fn scroll(&self, name: &'static str) -> iced::Rectangle {
-        let id = iced::advanced::widget::Id::new(name);
-        self.scrolls
-            .iter()
-            .find(|(key, _)| *key == id)
-            .unwrap_or_else(|| panic!("missing scrollable {name}"))
-            .1
+        self.scrolls[&Id::new(name)].0
+    }
+    fn scroll_y(&self, name: &'static str) -> f32 {
+        self.scrolls[&Id::new(name)].1
     }
     fn label(&self, value: &str) -> iced::Rectangle {
         self.labels
@@ -461,6 +451,71 @@ fn word_delete_events(ctrl_w: bool) -> [iced::Event; 2] {
             repeat: false,
         }),
     ]
+}
+
+fn escape(repeat: bool) -> Message {
+    let key = keyboard::Key::Named(keyboard::key::Named::Escape);
+    Message::Event(iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Escape),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: None,
+        repeat,
+    }))
+}
+
+fn user_entry(text: &str) -> Entry {
+    Entry::new(
+        EntryKind::User {
+            questionnaire: None,
+            skill_links: vec![],
+            skills: vec![],
+            tagged_files: vec![],
+            attachments: vec![],
+            sent_at: 1_750_000_123,
+            steering: false,
+        },
+        text,
+    )
+}
+
+fn word_delete_messages(
+    ui: &mut iced_runtime::UserInterface<'_, Message, Theme, iced::Renderer>,
+    renderer: &mut iced::Renderer,
+    ctrl_w: bool,
+) -> Vec<Message> {
+    let mut messages = Vec::new();
+    ui.update(
+        &word_delete_events(ctrl_w),
+        mouse::Cursor::Unavailable,
+        renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    messages
+}
+
+async fn paste_image(app: &mut App, image: &radar_core::media::Media) {
+    let _ = app.update(Message::Paste);
+    dispatch(
+        app,
+        Message::AttachmentLoaded(Ok(crate::attachments::Input::Attachment(
+            radar_core::chat_attachment::ChatAttachment::Image(image.clone()),
+        ))),
+    )
+    .await;
+}
+
+fn select_chat_range(app: &App, start: usize, (entry, block, byte): (usize, usize, usize)) {
+    let mut selection = app.chat_selection.borrow_mut();
+    selection.anchor = Some(Position {
+        entry: start,
+        block: 0,
+        byte: 0,
+    });
+    selection.focus = Some(Position { entry, block, byte });
 }
 
 pub(super) fn footer_key(key: keyboard::key::Named) -> Message {

@@ -189,7 +189,6 @@ impl Reply {
             write!(text, "\n\n[{}] {question}\n{answer}", pair.id).expect("write to string");
             if !pair.attachments.is_empty()
                 && let Some(slice) = attachments.get(pair.attachments.clone())
-                && !slice.is_empty()
             {
                 parts.push(
                     serde_json::json!({"type":"input_text", "text":std::mem::take(&mut text)}),

@@ -148,6 +148,9 @@ transport detail, at most 6000 pixels per dimension and 10,000 32-pixel patches)
 EXIF orientation is applied during preparation. The source file is never modified.
 Model images are prepared as PNG; animated GIF model input is a **static first
 frame**, explicitly reported to the agent, not an inspection of the animation.
+On replay, Radar can rebuild a missing prepared PNG from the saved original.
+If both are missing, the model receives a notice asking for reattachment
+instead of the image. The rest of the conversation can still be sent.
 
 ## Generate and edit
 
@@ -218,8 +221,11 @@ no redirects, model/quality downgrades, format fallbacks, or billing switches.
 After receiving valid image bytes, Radar saves a private recovery snapshot before
 publishing the caller file. If publication fails or cancellation is observed before
 publication, the error identifies those bytes: copy them to a new destination,
-**do not regenerate**. Malformed/unexpected returned image bytes are preserved
-under `/tmp` when possible, with a complete-data fallback if preservation fails.
+**do not regenerate**. If Radar cannot decode a successful response or the
+response exceeds the supported size, check the error for a private copy under
+`/tmp` with credentials redacted. Interrupted transfers are marked partial.
+Unexpected image formats are saved as the returned image bytes. If saving
+fails, Radar reports the failure and returns the remaining data inline.
 A successful publication is never undone because of a later persistence failure.
 If the session is deleted before publication, the recovery copy is kept
 outside that session's directory.

@@ -211,7 +211,6 @@ mod tests {
         chat.reset((0..200).map(|i| (i, row_height)));
         chat.offset = 1500.;
         let before_viewport = chat.visible();
-        assert!(!before_viewport.is_empty());
 
         chat.viewport = 240.;
         let small_viewport = chat.visible();
@@ -316,7 +315,10 @@ mod tests {
         assert!(list.measure(20, 273.));
         assert_eq!(list.offset, original + 100.);
         assert!(list.visible().contains(&15000));
+        let offset = list.offset;
         assert!(!list.measure(15002, 55.));
+        assert!((list.height(15002) - 55.).abs() < 1.);
+        assert!((list.offset - offset).abs() < 1.);
         list.end();
         assert_eq!(list.visible().end, 20000);
     }

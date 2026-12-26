@@ -11,18 +11,7 @@ async fn deleting_populated_session_then_opening_draft_clears_transcript() {
         .as_ref()
         .unwrap()
         .edit(&id, |s| {
-            s.entries.push(Entry::new(
-                EntryKind::User {
-                    questionnaire: None,
-                    skill_links: vec![],
-                    skills: vec![],
-                    tagged_files: vec![],
-                    attachments: vec![],
-                    sent_at: 1_750_000_123,
-                    steering: false,
-                },
-                "Old message",
-            ));
+            s.entries.push(user_entry("Old message"));
         })
         .unwrap();
     dispatch(&mut app, Message::Changed).await;
@@ -79,18 +68,7 @@ async fn child_navigation_preserves_parent_draft_scroll_and_disables_child_edits
     child.title = "Inspect cancellation".into();
     child.model = ASTRA.id.into();
     child.effort = "max".into();
-    child.entries.push(Entry::new(
-        EntryKind::User {
-            questionnaire: None,
-            skill_links: vec![],
-            skills: vec![],
-            tagged_files: vec![],
-            attachments: vec![],
-            sent_at: 1_750_000_123,
-            steering: false,
-        },
-        "Inspect without edits",
-    ));
+    child.entries.push(user_entry("Inspect without edits"));
     child.entries.push(Entry::new(
         EntryKind::Reply { final_at: None },
         "Final inspection result",
@@ -101,15 +79,13 @@ async fn child_navigation_preserves_parent_draft_scroll_and_disables_child_edits
 
     dispatch(&mut app, Message::Select(child_id.clone())).await;
     assert_eq!(app.parent_id(), Some(parent.as_str()));
-    assert!(
+    let visible = |id: &str| {
         app.sidebar_rows
             .iter()
-            .filter_map(|row| match row {
-                SidebarRow::Session(i, _) => Some(&app.sessions[*i]),
-                _ => None,
-            })
-            .all(|s| s.child.is_none())
-    );
+            .any(|row| matches!(row, SidebarRow::Session(i, _) if app.sessions[*i].id == id))
+    };
+    assert!(visible(&parent));
+    assert!(!visible(&child_id));
     assert_eq!(
         h.store.load_session(&parent).unwrap().draft.text,
         "Keep this unsent parent draft λ"

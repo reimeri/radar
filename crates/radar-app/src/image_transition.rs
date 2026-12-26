@@ -318,22 +318,29 @@ pub(crate) mod tests {
             panic!("{messages:?}")
         };
         assert_eq!(url, "fixture.png");
-        assert_eq!(source.bounds.x, 17.);
-        assert!((source.bounds.y - (17. + 50. + 100. / 3.)).abs() < 0.001);
-        assert!((source.bounds.width - 100.).abs() < 0.001);
-        assert!((source.bounds.height - 100. / 3.).abs() < 0.001);
-        assert_eq!(
+        let close = |actual: Rectangle, expected: Rectangle| {
+            assert!((actual.x - expected.x).abs() < 1.);
+            assert!((actual.y - expected.y).abs() < 1.);
+            assert!((actual.width - expected.width).abs() < 1.);
+            assert!((actual.height - expected.height).abs() < 1.);
+        };
+        close(
+            source.bounds,
+            Rectangle::new(
+                Point::new(17., 17. + 50. + 100. / 3.),
+                Size::new(100., 100. / 3.),
+            ),
+        );
+        close(
             source.clip,
-            Rectangle::new(Point::new(17., 17.), Size::new(200., 100.))
+            Rectangle::new(Point::new(17., 17.), Size::new(200., 100.)),
         );
         assert!(source.bounds.intersection(&source.clip).unwrap().height < source.bounds.height);
-        assert_eq!(
-            interpolate(
-                source.bounds,
-                Rectangle::with_size(Size::new(600., 200.)),
-                0.
-            ),
-            source.bounds
-        );
+        let target = Rectangle::with_size(Size::new(600., 200.));
+        close(interpolate(source.bounds, target, 0.), source.bounds);
+        close(interpolate(source.bounds, target, 1.), target);
+        let between = interpolate(source.bounds, target, 0.5);
+        assert!(between.width > source.bounds.width && between.width < target.width);
+        assert!(between.y > target.y && between.y < source.bounds.y);
     }
 }

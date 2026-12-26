@@ -122,13 +122,6 @@ impl Harness {
 mod tests {
     use super::*;
 
-    async fn settled(c: &Conversation, h: &Harness) {
-        let mut changes = h.subscribe();
-        while c.is_executing() {
-            changes.changed().await.unwrap();
-        }
-    }
-
     #[tokio::test]
     async fn terminal_notifications_are_live_once_and_survive_eviction_not_restart() {
         let dir = tempfile::tempdir().unwrap();
@@ -147,7 +140,7 @@ mod tests {
         h.edit(&id, |s| s.updated = 77).unwrap();
         let completed_after = crate::store::now();
         reply.send((200, crate::test_support::completed(json!([{"type":"message","id":"final","phase":"final_answer","content":[{"type":"output_text","text":"Private response, not notification content"}]}])))).unwrap();
-        settled(&c, &h).await;
+        crate::test_support::until(h.subscribe(), || !c.is_executing()).await;
         let completed_at = c.snapshot().updated;
         assert!((completed_after..=crate::store::now()).contains(&completed_at));
         assert_eq!(h.summaries()[0].updated, completed_at);
@@ -160,7 +153,7 @@ mod tests {
         assert!(c.snapshot().unchecked_completion);
         assert!(h.summaries()[0].unchecked_completion);
         assert!(h.take_notifications().is_empty());
-        h.evict_inactive(None).unwrap();
+        h.evict_inactive().unwrap();
         assert!(h.get(&id).is_none());
         assert!(store.load_session(&id).unwrap().unchecked_completion);
         assert_eq!(store.load_session(&id).unwrap().updated, completed_at);
@@ -176,7 +169,7 @@ mod tests {
         let (_, reply) = requests.recv().await.unwrap();
         h.edit(&id, |s| s.updated = 88).unwrap();
         reply.send((400, "Private provider error".into())).unwrap();
-        settled(&h.get(&id).unwrap(), &h).await;
+        crate::test_support::until(h.subscribe(), || !h.get(&id).unwrap().is_executing()).await;
         assert_eq!(h.get(&id).unwrap().snapshot().updated, 88);
         let errors = h.take_notifications();
         assert_eq!(errors.len(), 1);
@@ -188,7 +181,7 @@ mod tests {
         let restarted = Harness::new(store.clone(), store.load().unwrap().1).unwrap();
         restarted.load(&id).unwrap();
         assert!(restarted.take_notifications().is_empty());
-        h.evict_inactive(None).unwrap();
+        h.evict_inactive().unwrap();
         h.remove(&id).unwrap();
         assert!(!h.notification_is_current(&errors[0]));
     }

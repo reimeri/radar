@@ -71,20 +71,6 @@ async fn working_line_follows_quiet_turn_gaps_not_streaming_or_real_activity() {
 
 #[tokio::test]
 async fn user_messages_render_and_copy_literally_after_newline_and_paste() {
-    use iced::advanced::widget::Operation;
-    use iced_runtime::{UserInterface, user_interface::Cache};
-
-    #[derive(Default)]
-    struct TextContent(Vec<String>);
-    impl Operation for TextContent {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-        fn text(&mut self, _: Option<&iced::advanced::widget::Id>, _: iced::Rectangle, text: &str) {
-            self.0.push(text.to_owned());
-        }
-    }
-
     let mut app = app();
     let root = app.smoke_dir.clone().unwrap();
     stored_session(&mut app, root).await;
@@ -118,22 +104,17 @@ async fn user_messages_render_and_copy_literally_after_newline_and_paste() {
     let saved = h.store.load_session(&id).unwrap();
     assert_eq!(saved.entries[0].text, expected);
 
-    let mut renderer = crate::test_renderer::new(16.);
     let assistant = saved
         .entries
         .iter()
         .position(|e| matches!(e.kind, EntryKind::Reply { .. }))
         .unwrap();
     for (index, expected_text) in [(0, expected), (assistant, "Still Markdown")] {
-        let mut ui = UserInterface::build(
+        let text = displayed_text(
             app.entry_view(&saved.entries[index], index),
-            iced::Size::new(800., 600.),
-            Cache::new(),
-            &mut renderer,
+            Size::new(800., 600.),
         );
-        let mut text = TextContent::default();
-        ui.operate(&renderer, &mut text);
-        assert_eq!(text.0.concat(), expected_text);
+        assert_eq!(text, expected_text);
     }
 
     app.transcript.viewport = 1.;
@@ -142,19 +123,7 @@ async fn user_messages_render_and_copy_literally_after_newline_and_paste() {
     app.transcript.end();
     app.prepare_visible();
     assert!(!app.transcript.order[app.transcript.visible()].contains(&ActivityRole::Entry.at(0)));
-    {
-        let mut selection = app.chat_selection.borrow_mut();
-        selection.anchor = Some(Position {
-            entry: 0,
-            block: 0,
-            byte: 0,
-        });
-        selection.focus = Some(Position {
-            entry: 0,
-            block: 0,
-            byte: expected.len(),
-        });
-    }
+    select_chat_range(&app, 0, (0, 0, expected.len()));
     assert_eq!(
         copied_text(app.update_inner(Message::CopySelection)).await,
         expected
@@ -314,26 +283,31 @@ async fn find_discards_obsolete_queries_and_sessions_without_touching_drafts() {
     assert!(app.find.is_none() && app.right_panel == Some(RightPanel::Settings));
     assert_eq!(app.editor.text(), "keep this draft");
     dispatch(&mut app, ctrl_f()).await;
-    let stale = app.update(Message::Find(find::Action::Query("needle".into())));
+    use iced::futures::StreamExt;
+    let task = app.update(Message::Find(find::Action::Query("needle".into())));
+    let mut actions = iced_runtime::task::into_stream(task).unwrap();
+    let (serial, results) = loop {
+        if let iced_runtime::Action::Output(Message::Find(find::Action::Finished(serial, result))) =
+            actions.next().await.unwrap()
+        {
+            break (serial, result.unwrap().unwrap());
+        }
+    };
+    let source = results.source.clone();
+    assert!(results.hits(0, &source[0]).is_some());
     stored_session(&mut app, path).await;
     dispatch(&mut app, ctrl_f()).await;
-    drain(&mut app, stale).await;
-    let mut renderer = header_renderer();
-    let mut ui = iced_runtime::UserInterface::build(
-        app.center(),
-        Size::new(650., 420.),
-        Default::default(),
-        &mut renderer,
-    );
-    let mut labels = UiBounds::default();
-    ui.operate(&renderer, &mut labels);
-    assert!(
-        !labels
-            .labels
-            .iter()
-            .any(|(text, _)| text.contains(" of ") || text == "No matches"),
-        "a newly opened Find has no previous results"
-    );
+    dispatch(
+        &mut app,
+        Message::Find(find::Action::Finished(serial, Ok(Some(results)))),
+    )
+    .await;
+    let find = app.find.as_ref().unwrap();
+    assert!(find.query.is_empty());
+    assert!(find.reveal.is_none());
+    let paint = find.paint(0, &source[0]);
+    assert!(paint.block(0).is_empty());
+    assert!(paint.active.is_none());
 }
 
 #[tokio::test]
@@ -364,14 +338,34 @@ async fn message_footers_copy_source_and_only_date_recorded_replies() {
     let session = app.current().unwrap();
     let mut renderer = header_renderer();
     for (i, entry) in session.entries.iter().enumerate() {
+        let size = Size::new(600., 160.);
+        let row = ActivityRole::Entry.at(i);
         let mut ui = iced_runtime::UserInterface::build(
-            app.message_row(session, entry, ActivityRole::Entry.at(i)),
-            iced::Size::new(600., 160.),
+            app.message_row(session, entry, row),
+            size,
             iced_runtime::user_interface::Cache::new(),
             &mut renderer,
         );
         let mut bounds = UiBounds::default();
         ui.operate(&renderer, &mut bounds);
+        let mut later = entry.clone();
+        match &mut later.kind {
+            EntryKind::User { sent_at, .. }
+            | EntryKind::Reply {
+                final_at: Some(sent_at),
+            } => {
+                *sent_at += 86_400;
+                let changed = displayed_text(app.message_row(session, &later, row), size);
+                assert_ne!(bounds.text_content(), changed);
+            }
+            EntryKind::Reply { final_at: None } => {
+                assert_eq!(
+                    bounds.text_content(),
+                    displayed_text(app.activity_row(row), size)
+                );
+            }
+            _ => unreachable!(),
+        }
         let copy_messages: Vec<_> = bounds
             .containers
             .iter()
@@ -380,7 +374,6 @@ async fn message_footers_copy_source_and_only_date_recorded_replies() {
             .collect();
         match i {
             0 => {
-                assert!(bounds.labels.len() > 1, "user prompt should include a date");
                 assert!(copy_messages.iter().any(|m| matches!(
                     m,
                     Message::CopyTranscript { entry_id, part: copy::Part::Message, source }
@@ -388,11 +381,6 @@ async fn message_footers_copy_source_and_only_date_recorded_replies() {
                 )));
             }
             1 => {
-                assert_eq!(
-                    bounds.labels.len(),
-                    1,
-                    "progress reply should not render a date"
-                );
                 assert!(
                     copy_messages.is_empty(),
                     "progress reply should not have a copy control"
@@ -405,10 +393,6 @@ async fn message_footers_copy_source_and_only_date_recorded_replies() {
                 );
             }
             3 => {
-                assert!(
-                    bounds.labels.len() > 1,
-                    "recorded reply should include a date"
-                );
                 assert!(copy_messages.iter().any(|m| matches!(
                     m,
                     Message::CopyTranscript { entry_id, part: copy::Part::Message, source }

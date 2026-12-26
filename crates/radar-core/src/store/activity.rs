@@ -842,9 +842,7 @@ mod tests {
         );
         let anniversary = noon.to_utc() + Months::new(12);
         prune(&store.db.foreground(), anniversary).unwrap();
-        let report = store
-            .activity_report(&Filter::new(date - Days::new(32)..=date))
-            .unwrap();
+        let report = store.activity_report(&all).unwrap();
         assert_eq!(report.totals.responses, 1);
         assert_eq!(report.totals.tokens.total(), 108);
     }

@@ -246,12 +246,8 @@ async fn native_browser_panel_renders_and_routes_input_after_session_switch() {
         }
         let pink = pixel == [222, 49, 122];
         if switched && !clicked && pink {
-            messages.extend(click_at(
-                &mut ui,
-                &mut renderer,
-                iced::Point::new(page.x + page.width - 36., page.y + 27.),
-            ));
             let target = iced::Point::new(page.x + page.width - 36., page.y + 27.);
+            messages.extend(click_at(&mut ui, &mut renderer, target));
             ui.update(
                 &[
                     iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),

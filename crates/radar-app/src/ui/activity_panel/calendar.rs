@@ -133,7 +133,8 @@ pub(super) fn view(app: &App, report: &Report, today: NaiveDate) -> Element<'sta
                 let enabled = (earliest..=today).contains(&date);
                 let color =
                     theme::contrasting_ink(if v == 0 { c.muted } else { c.text }, background);
-                let day = if scope == Scope::Day(date) {
+                let selected = scope == Scope::Day(date);
+                let day = if selected {
                     text(date.day()).font(iced::Font {
                         weight: iced::font::Weight::Bold,
                         ..iced::Font::DEFAULT
@@ -154,13 +155,11 @@ pub(super) fn view(app: &App, report: &Report, today: NaiveDate) -> Element<'sta
                             color.scale_alpha(0.45)
                         };
                         style.border = iced::border::rounded(theme::RADIUS_SMALL);
-                        if scope == Scope::Day(date)
-                            || matches!(status, widget::button::Status::Hovered)
-                        {
+                        if selected || matches!(status, widget::button::Status::Hovered) {
                             style.border = style
                                 .border
-                                .width(if scope == Scope::Day(date) { 2. } else { 1. })
-                                .color(if scope == Scope::Day(date) {
+                                .width(if selected { 2. } else { 1. })
+                                .color(if selected {
                                     theme::colors(theme).text
                                 } else {
                                     color

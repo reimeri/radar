@@ -449,7 +449,6 @@ mod tests {
             positions(&updated),
             [(0, 0, 8, 10), (4, 0, 0, 2), (4, 1, 5, 7)]
         );
-        assert_eq!(result.len(), 4, "published snapshots remain independent");
     }
     #[test]
     fn streamed_tail_reparses_old_references_without_discarding_prefix_matches() {

@@ -17,10 +17,6 @@ struct RingsKey {
     warning: [u8; 4],
 }
 
-fn color_key(c: Color) -> [u8; 4] {
-    c.into_rgba8()
-}
-
 fn rings_handle(
     five_hour: Option<Window>,
     weekly: Option<Window>,
@@ -30,9 +26,9 @@ fn rings_handle(
     let key = RingsKey {
         five_hour: five_hour.map(|w| w.remaining),
         weekly: weekly.map(|w| w.remaining),
-        border: color_key(colors.border),
-        accent: color_key(colors.accent),
-        warning: color_key(colors.warning),
+        border: colors.border.into_rgba8(),
+        accent: colors.accent.into_rgba8(),
+        warning: colors.warning.into_rgba8(),
     };
     let mut cache = CACHE.lock().expect("rings cache");
     if let Some((cached_key, handle)) = cache.as_ref()

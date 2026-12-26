@@ -111,23 +111,12 @@ impl Desktop {
         .await?;
         let owners = watched.receive_owner_changed().await?;
         let bus = zbus::fdo::DBusProxy::new(&connection).await?;
-        let name = name.try_into().expect("static bus name");
-        let owner = match bus.get_name_owner(name).await {
+        let service = zbus::names::WellKnownName::try_from(name).expect("static bus name");
+        let owner = match bus.get_name_owner(service.clone().into()).await {
             Ok(owner) => owner,
             Err(zbus::fdo::Error::NameHasNoOwner(_)) => {
-                bus.start_service_by_name(
-                    "org.freedesktop.Notifications"
-                        .try_into()
-                        .expect("static bus name"),
-                    0,
-                )
-                .await?;
-                bus.get_name_owner(
-                    "org.freedesktop.Notifications"
-                        .try_into()
-                        .expect("static bus name"),
-                )
-                .await?
+                bus.start_service_by_name(service.clone(), 0).await?;
+                bus.get_name_owner(service.into()).await?
             }
             Err(error) => return Err(error.into()),
         };
@@ -135,7 +124,7 @@ impl Desktop {
             connection,
             owner.clone(),
             "/org/freedesktop/Notifications",
-            "org.freedesktop.Notifications",
+            name,
         )
         .await?;
         let signals = proxy.receive_all_signals().await?;
@@ -626,9 +615,10 @@ mod tests {
         assert!(desktop.sync(&HashMap::new(), &mut delivery).await.is_err());
         fail_close.store(true, std::sync::atomic::Ordering::Relaxed);
         desktop.sync(&HashMap::new(), &mut delivery).await.unwrap();
-        assert!(
-            delivery.shown.is_empty(),
-            "an already-dismissed ID cannot wedge delivery"
-        );
+        let before = calls.lock().unwrap().len();
+        desktop.sync(&desired, &mut delivery).await.unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), before + 2);
+        assert!(calls[before..].iter().all(|call| call.replaces == 0));
     }
 }

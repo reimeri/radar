@@ -36,7 +36,6 @@ async fn dismissing_settings_discards_drafts_but_keeps_saved_values() {
         let saved = app.harness.as_ref().unwrap().store.load().unwrap().0;
         assert_eq!(saved.settings.models[model].fast, saved_fast);
         assert_eq!(saved.settings.font_size, 19.);
-        dispatch(&mut app, Message::CancelSettings).await;
     }
 }
 

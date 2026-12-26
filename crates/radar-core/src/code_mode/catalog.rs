@@ -43,9 +43,8 @@ pub(super) struct Tool {
     pub output_schema: Value,
 }
 
-fn shell_description(workspace: &Path, path: Option<&OsStr>) -> String {
+fn shell_description(workspace: &Path, path: &OsStr) -> String {
     let mut description = String::from("Execute a shell command.");
-    let Some(path) = path else { return description };
     let dirs: Vec<_> = env::split_paths(path)
         .map(|dir| workspace.join(dir))
         .collect();
@@ -92,7 +91,7 @@ fn cached_shell_description(workspace: &Path) -> String {
             return description.clone();
         }
     }
-    let description = shell_description(workspace, Some(&path));
+    let description = shell_description(workspace, &path);
     *CACHE.lock().expect("shell description cache") =
         Some((path, workspace_key, description.clone()));
     description
@@ -457,7 +456,7 @@ mod tests {
 
         fs::create_dir(bin.join("fd")).unwrap();
         fs::write(bin.join("locate"), "").unwrap();
-        let notes = || shell_description(project.path(), Some(OsStr::new("bin")));
+        let notes = || shell_description(project.path(), OsStr::new("bin"));
         let empty = notes();
         for name in ["rg", "fd", "fdfind", "locate", "plocate", "jq"] {
             assert!(!mentions(&empty, name), "{name} in {empty}");

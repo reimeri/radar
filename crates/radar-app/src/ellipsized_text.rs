@@ -83,13 +83,20 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Label {
                 ..Default::default()
             };
             let unlimited = layout::Limits::new(Size::ZERO, Size::INFINITE);
-            fit(state, &self.value, width, self.size, |paragraph, value| {
-                widget::text::layout::<iced::Renderer>(
-                    paragraph, renderer, &unlimited, value, format,
-                )
-                .size()
-                .width
-            });
+            fit_line(
+                state,
+                &self.value,
+                width,
+                self.size,
+                false,
+                |paragraph, value| {
+                    widget::text::layout::<iced::Renderer>(
+                        paragraph, renderer, &unlimited, value, format,
+                    )
+                    .size()
+                    .width
+                },
+            );
             state.key = Some((self.value.clone(), width, self.size, font));
         }
         layout::Node::new(limits.resolve(
@@ -161,16 +168,6 @@ pub fn preview_prefix(value: &str, width: f32, size: f32) -> (&str, bool) {
     } else {
         ("", false)
     }
-}
-
-fn fit(
-    state: &mut State,
-    value: &str,
-    width: f32,
-    size: f32,
-    measure: impl FnMut(&mut Plain, &str) -> f32,
-) {
-    fit_line(state, value, width, size, false, measure)
 }
 
 fn fit_line(
@@ -266,10 +263,6 @@ fn fit_line(
 mod tests {
     use super::*;
 
-    fn renderer() -> iced::Renderer {
-        crate::test_renderer::new(16.)
-    }
-
     fn measure(renderer: &iced::Renderer, paragraph: &mut Plain, value: &str) -> f32 {
         widget::text::layout::<iced::Renderer>(
             paragraph,
@@ -288,7 +281,7 @@ mod tests {
 
     #[test]
     fn long_labels_only_shape_a_bounded_grapheme_safe_prefix() {
-        let renderer = renderer();
+        let renderer = crate::test_renderer::new(16.);
         for unit in [
             "cargo test --locked ",
             "ae\u{301} 👩‍💻 路径/λ.rs ",
@@ -297,7 +290,7 @@ mod tests {
             let value = unit.repeat(1000);
             let mut state = State::default();
             let mut shaped_bytes = 0;
-            fit(&mut state, &value, 180., 12., |p, text| {
+            fit_line(&mut state, &value, 180., 12., false, |p, text| {
                 shaped_bytes += text.len();
                 measure(&renderer, p, text)
             });
@@ -317,18 +310,25 @@ mod tests {
 
     #[test]
     fn narrow_unicode_bidi_and_contextual_labels_remain_whole_and_fit() {
-        let renderer = renderer();
+        let renderer = crate::test_renderer::new(16.);
         let ellipsis_width = measure(&renderer, &mut Plain::default(), "…");
         let mut state = State::default();
-        fit(&mut state, "界long", ellipsis_width - 0.5, 12., |p, s| {
-            measure(&renderer, p, s)
-        });
+        fit_line(
+            &mut state,
+            "界long",
+            ellipsis_width - 0.5,
+            12.,
+            false,
+            |p, s| measure(&renderer, p, s),
+        );
         assert_eq!(state.paragraph.content(), "");
-        fit(&mut state, "WWWW", ellipsis_width, 12., |p, s| {
+        fit_line(&mut state, "WWWW", ellipsis_width, 12., false, |p, s| {
             measure(&renderer, p, s)
         });
         assert_eq!(state.paragraph.content(), "…");
-        fit(&mut state, "", 0., 12., |p, s| measure(&renderer, p, s));
+        fit_line(&mut state, "", 0., 12., false, |p, s| {
+            measure(&renderer, p, s)
+        });
         assert_eq!(state.paragraph.content(), "");
 
         for value in [
@@ -346,7 +346,7 @@ mod tests {
                 full_width - 0.5,
                 full_width,
             ] {
-                fit(&mut state, value, width, 12., |p, s| {
+                fit_line(&mut state, value, width, 12., false, |p, s| {
                     measure(&renderer, p, s)
                 });
                 let fitted = state.paragraph.content();
@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn retained_layout_reacts_to_content_size_and_width() {
-        let renderer = renderer();
+        let renderer = crate::test_renderer::new(16.);
         let text = "nix develop --command cargo test --locked";
         let narrow = layout::Limits::new(Size::ZERO, Size::new(120., 30.));
         let wide = layout::Limits::new(Size::ZERO, Size::new(900., 40.));
@@ -422,15 +422,15 @@ mod tests {
             "larger font size must grow fitted width"
         );
 
-        let mut shorter = shrinking_ellipsized_text::<()>("new λ", 12., None);
+        let mut shorter = shrinking_ellipsized_text::<()>("new λ", 18., None);
         tree.diff(shorter.as_widget());
         let short_width = shorter
             .as_widget_mut()
-            .layout(&mut tree, &renderer, &narrow)
+            .layout(&mut tree, &renderer, &wide)
             .size()
             .width;
         assert!(
-            short_width > 0. && short_width < narrow_width,
+            short_width > 0. && short_width < wide_large,
             "shorter content must shrink fitted width"
         );
     }

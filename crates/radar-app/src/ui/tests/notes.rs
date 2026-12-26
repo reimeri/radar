@@ -131,14 +131,7 @@ async fn focused_note_word_deletions_are_dirty_and_individually_undoable() {
 
     for (ctrl_w, expected) in [(false, "keep café "), (true, "keep ")] {
         let mut ui = iced_runtime::UserInterface::build(app.view(), size, cache, &mut renderer);
-        let mut messages = Vec::new();
-        ui.update(
-            &word_delete_events(ctrl_w),
-            mouse::Cursor::Unavailable,
-            &mut renderer,
-            &mut iced::advanced::clipboard::Null,
-            &mut messages,
-        );
+        let messages = word_delete_messages(&mut ui, &mut renderer, ctrl_w);
         cache = ui.into_cache();
         for message in messages {
             dispatch(&mut app, message).await;

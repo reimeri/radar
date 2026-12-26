@@ -58,6 +58,21 @@ impl Files {
             entries: BTreeMap::new(),
         }
     }
+    fn insert_tracked(&mut self, path: &Path, status: Status, gitlink: bool) -> Result<(), String> {
+        let stamp = FileVersion::at(&self.root.join(path))
+            .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?;
+        self.entries.insert(
+            path.to_owned(),
+            File {
+                status,
+                added: 0,
+                removed: 0,
+                gitlink,
+                stamp,
+            },
+        );
+        Ok(())
+    }
     pub(super) fn read_status<'a>(&mut self, mut bytes: &'a [u8]) -> Result<&'a [u8], String> {
         while bytes.starts_with(b":") {
             let (header, rest) = cut(bytes)?;
@@ -72,18 +87,7 @@ impl Files {
                 _ => return Err("Unknown Git file status".into()),
             };
             let path = Path::new(OsStr::from_bytes(path));
-            let stamp = FileVersion::at(&self.root.join(path))
-                .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?;
-            self.entries.insert(
-                path.to_owned(),
-                File {
-                    status,
-                    added: 0,
-                    removed: 0,
-                    gitlink: header.get(8..14) == Some(b"160000"),
-                    stamp,
-                },
-            );
+            self.insert_tracked(path, status, header.get(8..14) == Some(b"160000"))?;
         }
         Ok(bytes)
     }
@@ -96,18 +100,7 @@ impl Files {
             if let Some(file) = self.entries.get_mut(path) {
                 file.status = Status::Unmerged;
             } else {
-                let stamp = FileVersion::at(&self.root.join(path))
-                    .map_err(|e| format!("Could not inspect {}: {e}", path.display()))?;
-                self.entries.insert(
-                    path.to_owned(),
-                    File {
-                        status: Status::Unmerged,
-                        added: 0,
-                        removed: 0,
-                        gitlink: false,
-                        stamp,
-                    },
-                );
+                self.insert_tracked(path, Status::Unmerged, false)?;
             }
         }
         Ok(())
@@ -291,6 +284,9 @@ fn parse(diff: &str) -> anyhow::Result<Patch> {
             new: usize,
         },
     }
+    let start = |s: &str| -> anyhow::Result<usize> {
+        Ok(s.split([',', ' ']).next().expect("range").parse()?)
+    };
     let mut rows = Vec::new();
     let mut at: Option<Hunk> = None;
     let mut meta = Vec::new();
@@ -306,9 +302,6 @@ fn parse(diff: &str) -> anyhow::Result<Patch> {
             let (old, new) = header
                 .split_once(" +")
                 .ok_or_else(|| anyhow::anyhow!("Invalid Git hunk"))?;
-            let start = |s: &str| -> anyhow::Result<usize> {
-                Ok(s.split([',', ' ']).next().expect("range").parse()?)
-            };
             let old = start(old)?;
             let new = start(new)?;
             if let Some(Hunk::Unified { old: prev, .. }) = at
@@ -324,9 +317,6 @@ fn parse(diff: &str) -> anyhow::Result<Patch> {
             let (ranges, _) = line[markers..]
                 .split_once(&close)
                 .ok_or_else(|| anyhow::anyhow!("Invalid combined Git hunk"))?;
-            let start = |s: &str| -> anyhow::Result<usize> {
-                Ok(s.split([',', ' ']).next().expect("range").parse()?)
-            };
             let old = ranges
                 .trim_start()
                 .strip_prefix('-')
@@ -486,43 +476,35 @@ fn parse(diff: &str) -> anyhow::Result<Patch> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{command as git, git_output};
     use super::*;
 
     #[test]
     fn leading_edit_highlights_the_changed_prefix_not_the_common_suffix() {
+        fn edits(rows: &[Line]) -> Vec<&str> {
+            rows.iter()
+                .filter_map(|r| match r {
+                    Line::Code {
+                        text,
+                        highlight: Some(h),
+                        ..
+                    } => Some(&text[h.clone()]),
+                    _ => None,
+                })
+                .collect()
+        }
+
         let Patch::Rows(rows) = parse("@@ -1 +1 @@\n-旧 tail\n+new tail\n").unwrap() else {
             panic!("rows")
         };
-        let edits: Vec<_> = rows
-            .iter()
-            .filter_map(|r| match r {
-                Line::Code {
-                    text,
-                    highlight: Some(h),
-                    ..
-                } => Some(&text[h.clone()]),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(edits, ["旧", "new"]);
+        assert_eq!(edits(&rows), ["旧", "new"]);
 
         let Patch::Rows(multi) =
             parse("@@ -1,2 +1,2 @@\n-alpha one\n-beta two\n+alpha ONE\n+beta TWO\n").unwrap()
         else {
             panic!("multi rows")
         };
-        let multi_edits: Vec<_> = multi
-            .iter()
-            .filter_map(|r| match r {
-                Line::Code {
-                    text,
-                    highlight: Some(h),
-                    ..
-                } => Some(&text[h.clone()]),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(multi_edits, ["one", "two", "ONE", "TWO"]);
+        assert_eq!(edits(&multi), ["one", "two", "ONE", "TWO"]);
 
         let combined = "diff --cc conflict.txt\nindex 1111111,2222222..0000000\n--- a/conflict.txt\n+++ b/conflict.txt\n@@@ -10,2 -1,2 +20,5 @@@ int a + b\n  shared\n++<<<<<<< HEAD\n +ours\n++=======\n+ theirs\n++>>>>>>> branch\n";
         let Patch::Rows(conflict_rows) = parse(combined).unwrap() else {
@@ -555,29 +537,6 @@ mod tests {
                 ..
             } if text == "theirs"
         )));
-    }
-
-    fn git_output(dir: &Path, args: &[&str]) -> std::process::Output {
-        std::process::Command::new("git")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args([
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@invalid",
-                "-c",
-                "core.hooksPath=/dev/null",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap()
-    }
-
-    fn git(dir: &Path, args: &[&str]) {
-        let output = git_output(dir, args);
-        assert!(output.status.success(), "{output:?}");
     }
 
     #[tokio::test]
@@ -632,9 +591,14 @@ mod tests {
                 .any(|r| matches!(r,Line::Code{text,..} if text.contains("literal patch")))
         );
         let path = Path::new("src/binary");
-        assert!(
-            matches!(patch(root,&files.base,path,&files.entries[path]).await.unwrap(),Patch::Rows(rows) if rows.iter().any(|r|matches!(r,Line::Note(n) if n.contains("Binary"))))
-        );
+        let Patch::Rows(rows) = patch(root, &files.base, path, &files.entries[path])
+            .await
+            .unwrap()
+        else {
+            panic!("expected binary patch notes")
+        };
+        assert!(!rows.is_empty());
+        assert!(rows.iter().all(|row| matches!(row, Line::Note(_))));
     }
 
     #[tokio::test]

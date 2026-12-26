@@ -1,11 +1,11 @@
 use crate::{
     auth::Auth,
     media::{self, Media, MediaStore},
+    output::{self, ResponseBody},
     store::{Catalog, Store},
 };
 use anyhow::{Context, Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -304,7 +304,7 @@ impl ImageTools {
                     "output_format": if is_gif { "gif" } else { "png" }
                 });
                 if edit {
-                    body["images"] = json!(images);
+                    body["images"] = Value::Array(images);
                 }
                 if let Some(gif) = args.gif {
                     body["frame_count"] = json!(gif.frame_count.unwrap_or(9));
@@ -365,57 +365,44 @@ impl ImageTools {
         };
         drop(body);
         let status = response.status();
-        let mut stream = response.bytes_stream();
-        let mut raw_bytes = Vec::new();
-        loop {
-            let next = tokio::select! { biased; _=cancel.cancelled()=>bail!("Generation cancelled while receiving the result. Remote usage may have been consumed; do not blindly repeat the request"), next=stream.next()=>next };
-            let Some(chunk) = next else { break };
-            raw_bytes.extend_from_slice(&chunk.context(
-                "Image response interrupted; outcome uncertain. No automatic retry was made",
-            )?);
-            if raw_bytes.len() > media::MAX_BYTES.div_ceil(3) * 4 + 1024 * 1024 {
-                bail!(
-                    "Image response exceeds the supported limit; remote usage may have been consumed. No automatic retry was made"
-                );
-            }
-        }
+        let tokens: Vec<_> = key
+            .into_iter()
+            .chain(
+                credentials
+                    .into_iter()
+                    .flat_map(|c| [c.access_token, c.refresh_token]),
+            )
+            .collect();
+        let secrets: Vec<_> = tokens.iter().map(String::as_bytes).collect();
+        let limit = media::MAX_BYTES.div_ceil(3) * 4 + 1024 * 1024;
+        let received = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => bail!("Generation cancelled while receiving the result. Remote usage may have been consumed; do not blindly repeat the request"),
+            result = output::receive_response(response, limit, &secrets) => result?,
+        };
         let media_store = self.media.clone();
         let cancel = cancel.clone();
         tokio::task::spawn_blocking(move || -> Result<ToolResult> {
-            if !status.is_success() {
-                let secrets: Vec<_> = key
-                    .iter()
-                    .map(String::as_str)
-                    .chain(
-                        credentials
-                            .iter()
-                            .flat_map(|c| [c.access_token.as_str(), c.refresh_token.as_str()]),
-                    )
-                    .map(str::as_bytes)
-                    .collect();
-                let mut error = Vec::new();
-                crate::output::redact_prefix(&mut raw_bytes, &secrets, true, |part| {
-                    error.extend_from_slice(part)
-                });
-                bail!(
-                    "Image backend rejected the request ({status}). Check credentials, account access, model, quality and GIF support. No fallback or further retry was made. {}",
-                    crate::output::preserve_bytes(&error, 2000)
-                );
-            }
-            let encoded = {
-                let mut response: Value = serde_json::from_slice(&raw_bytes)
-                    .context("Image backend returned invalid JSON. No automatic retry was made")?;
-                response["data"]
-                    .as_array_mut()
-                    .and_then(|a| a.get_mut(0))
-                    .and_then(|v| v["b64_json"].take().as_str().map(str::to_owned))
-                    .context("Image backend returned no image data; do not blindly regenerate")?
+            let raw = match received {
+                ResponseBody::Complete(bytes) => bytes,
+                ResponseBody::Interrupted(error, partial) => bail!(
+                    "Image response interrupted: {error}. Outcome uncertain; no automatic retry was made. Received only a partial response: {}",
+                    output::preserve_bytes(&partial, 2000)
+                ),
+                ResponseBody::Oversized(notice) => bail!(
+                    "Image response ({status}) exceeds the supported limit; remote usage may have been consumed. Do not regenerate blindly. Redacted response: {notice}"
+                ),
             };
-            drop(raw_bytes);
-            let bytes = STANDARD
-                .decode(encoded)
-                .context("Image backend returned invalid base64; do not blindly regenerate")?;
-            let format = image::guess_format(&bytes).map_err(|e|anyhow::anyhow!("Generation returned invalid image data: {e}. Complete returned bytes retained; do not regenerate blindly:\n{}",crate::output::preserve_bytes(&bytes,0)))?;
+            let preserve_response = |error: anyhow::Error, raw| {
+                let secrets: Vec<_> = tokens.iter().map(String::as_bytes).collect();
+                let redacted = output::redact(raw, &secrets);
+                let notice = output::preserve_bytes(&redacted, if status.is_success() { 0 } else { 2000 });
+                anyhow::anyhow!("{error}. No automatic retry was made. Check the redacted response before regenerating: {notice}")
+            };
+            let (bytes, format) = match decode_result(status, &raw) {
+                Ok(result) => result,
+                Err(error) => return Err(preserve_response(error, raw)),
+            };
             let expected = if is_gif {
                 image::ImageFormat::Gif
             } else {
@@ -428,7 +415,10 @@ impl ImageTools {
                 );
             }
             let media = media_store.image(&bytes).map_err(|error| {
-                let notice = crate::output::preserve_bytes(&bytes, 0);
+                if error.is::<media::InvalidImage>() {
+                    return preserve_response(error, raw);
+                }
+                let notice = output::preserve_bytes(&bytes, 0);
                 anyhow::anyhow!("Generation completed but private media storage failed: {error:#}. Recover the generated bytes without regenerating:\n{notice}")
             })?;
             publish_result(
@@ -444,6 +434,25 @@ impl ImageTools {
         .await?
     }
 }
+fn decode_result(status: reqwest::StatusCode, raw: &[u8]) -> Result<(Vec<u8>, image::ImageFormat)> {
+    if !status.is_success() {
+        bail!(
+            "Image backend rejected the request ({status}). Check credentials, account access, model, quality and GIF support"
+        );
+    }
+    let response: Value =
+        serde_json::from_slice(raw).context("Image backend returned invalid JSON")?;
+    let encoded = response["data"][0]["b64_json"]
+        .as_str()
+        .context("Image backend returned no image data")?;
+    let bytes = STANDARD
+        .decode(encoded)
+        .context("Image backend returned invalid base64")?;
+    let format =
+        image::guess_format(&bytes).context("Image backend returned invalid image data")?;
+    Ok((bytes, format))
+}
+
 fn publish_result(
     media_store: &MediaStore,
     destination: &Destination,
@@ -810,42 +819,59 @@ mod tests {
         assert!(!dir.path().join("animation.gif").exists());
         task.await.unwrap();
     }
+    #[tokio::test]
+    async fn malformed_generation_responses_remain_recoverable_without_regenerating() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tools = fixture(dir.path(), true);
+        api(&tools);
+        let responses = [
+            "{broken test-api-secret",
+            r#"{"data":["unexpected"]}"#,
+            r#"{"data":[{"b64_json":"!bad"}]}"#,
+            r#"{"data":[{"b64_json":""}],"error":{"message":"generation failed"}}"#,
+            r#"{"data":[{"b64_json":"iVBORw0KGgo="}],"diagnostic":"truncated PNG"}"#,
+        ];
+        let (url, mut requests, task) =
+            server(responses.into_iter().map(|body| (200, body.to_owned()))).await;
+        tools.api_endpoint = url;
+        for body in responses {
+            let error = tools
+                .call(
+                    "image_gen__imagegen",
+                    r#"{"prompt":"x","output_path":"icon.png"}"#,
+                    "r",
+                    &CancellationToken::new(),
+                )
+                .await
+                .err()
+                .unwrap();
+            let notice = error.to_string();
+            assert!(!notice.contains("test-api-secret"));
+            assert_eq!(
+                crate::test_support::saved_output(&notice),
+                body.replace("test-api-secret", "[redacted]").as_bytes()
+            );
+            requests.try_recv().unwrap();
+            assert!(requests.try_recv().is_err());
+        }
+        task.await.unwrap();
+        assert!(!dir.path().join("icon.png").exists());
+    }
+
     async fn gated_server() -> (
         String,
         tokio::sync::oneshot::Receiver<()>,
         tokio::sync::oneshot::Sender<String>,
         tokio::task::JoinHandle<()>,
     ) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (accepted, arrival) = tokio::sync::oneshot::channel();
         let (reply, response) = tokio::sync::oneshot::channel::<String>();
         let task = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            loop {
-                let mut chunk = [0; 4096];
-                let n = socket.read(&mut chunk).await.unwrap();
-                assert!(n > 0);
-                request.extend_from_slice(&chunk[..n]);
-                if let Some(end) = request.windows(4).position(|v| v == b"\r\n\r\n") {
-                    let length: usize = std::str::from_utf8(&request[..end])
-                        .unwrap()
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length: ")
-                                .map(str::to_owned)
-                        })
-                        .unwrap()
-                        .parse()
-                        .unwrap();
-                    if request.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-            }
+            crate::test_support::read_request(&mut socket).await;
             accepted.send(()).unwrap();
             if let Ok(body) = response.await {
                 let _=socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await;

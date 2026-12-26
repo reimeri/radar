@@ -739,12 +739,11 @@ impl Session {
         if self.has_current_model() {
             return None;
         }
+        self.effort_baseline = None;
         let Some(m) = saved_model(&self.model) else {
-            self.effort_baseline = None;
             self.select_model(&settings.model, settings);
             return model(&settings.model);
         };
-        self.effort_baseline = None;
         self.model = m.id.into();
         m.reconcile_options(
             &mut self.effort,
@@ -1799,11 +1798,8 @@ mod tests {
             .image(&crate::media::tests::png())
             .unwrap();
         let message = UserMessage {
-            skill_links: vec![],
-            skills: vec![],
-            tagged_files: vec![],
-            text: String::new(),
-            attachments: vec![crate::chat_attachment::ChatAttachment::Image(image.clone())],
+            attachments: vec![crate::chat_attachment::ChatAttachment::Image(image)],
+            ..Default::default()
         };
         assert!(!message.is_empty());
         let mut session = Session::new(dir.path().into(), &Settings::default());
@@ -1819,11 +1815,8 @@ mod tests {
         session.accept_submission(
             "steering".into(),
             UserMessage {
-                skill_links: vec![],
-                skills: vec![],
-                tagged_files: vec![],
                 text: "Compare this image".into(),
-                attachments: vec![crate::chat_attachment::ChatAttachment::Image(image)],
+                ..message.clone()
             },
             true,
         );
@@ -1898,7 +1891,6 @@ mod tests {
     fn shared_draft_survives_reopen_and_is_consumed_with_first_message() {
         let dir = tempfile::tempdir().unwrap();
         let draft = NewSessionDraft {
-            attachments: vec![],
             project: Some(dir.path().join("second-project")),
             message: "First message λ\nWith another line".into(),
             ..Default::default()

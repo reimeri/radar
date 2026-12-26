@@ -68,14 +68,6 @@ pub(super) fn view<'a>(
         filtered.then(|| muted("Account-wide").size(11))
     ]
     .width(Fill);
-    let date = |day: &NaiveDate| {
-        day.format(if app.activity_panel.period == 365 {
-            "%b %-d, %Y"
-        } else {
-            "%b %-d"
-        })
-        .to_string()
-    };
     let hover = app.activity_panel.limit_hover;
     let chart = widget::canvas(Plot {
         history,
@@ -111,9 +103,9 @@ pub(super) fn view<'a>(
         row![title, controls].align_y(Center),
         chart,
         charts::axis(
-            date(filter.dates.start()),
-            String::new(),
-            date(filter.dates.end())
+            app.activity_panel.period,
+            *filter.dates.start(),
+            *filter.dates.end()
         )
     ]
     .spacing(6);

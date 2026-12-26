@@ -17,12 +17,7 @@ pub(crate) fn preserve_default(text: &str) -> String {
     preserve_text(text, character_budget(DEFAULT_OUTPUT_TOKENS))
 }
 
-pub(crate) fn redact_prefix(
-    bytes: &mut Vec<u8>,
-    secrets: &[&[u8]],
-    eof: bool,
-    mut emit: impl FnMut(&[u8]),
-) {
+fn redact_prefix(bytes: &mut Vec<u8>, secrets: &[&[u8]], eof: bool, mut emit: impl FnMut(&[u8])) {
     let keep = if eof {
         0
     } else {
@@ -61,6 +56,66 @@ pub(crate) fn redact_prefix(
         }
     }
     bytes.drain(..at);
+}
+
+pub(crate) fn redact(mut bytes: Vec<u8>, secrets: &[&[u8]]) -> Vec<u8> {
+    let mut redacted = Vec::new();
+    redact_prefix(&mut bytes, secrets, true, |part| {
+        redacted.extend_from_slice(part)
+    });
+    redacted
+}
+
+pub(crate) enum ResponseBody {
+    Complete(Vec<u8>),
+    Interrupted(reqwest::Error, Vec<u8>),
+    Oversized(String),
+}
+
+pub(crate) async fn receive_response(
+    mut response: reqwest::Response,
+    limit: usize,
+    secrets: &[&[u8]],
+) -> Result<ResponseBody> {
+    let mut body = Vec::new();
+    while body.len() <= limit {
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => return Ok(ResponseBody::Complete(body)),
+            Err(error) => return Ok(ResponseBody::Interrupted(error, redact(body, secrets))),
+        }
+    }
+
+    let mut keys: Vec<_> = secrets.iter().map(|secret| secret.to_vec()).collect();
+    let mut spool = OutputBuffer::default();
+    let interrupted = loop {
+        (spool, body, keys) = tokio::task::spawn_blocking(move || {
+            let secrets: Vec<_> = keys.iter().map(Vec::as_slice).collect();
+            redact_prefix(&mut body, &secrets, false, |part| {
+                for chunk in part.chunks(64 * 1024) {
+                    spool.append(chunk, 0);
+                }
+            });
+            body.shrink_to(64 * 1024);
+            (spool, body, keys)
+        })
+        .await?;
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break None,
+            Err(error) => break Some(error),
+        }
+    };
+    let last = redact(body, secrets);
+    let notice = tokio::task::spawn_blocking(move || {
+        spool.append(&last, 0);
+        spool.finish_diagnostic()
+    })
+    .await?;
+    Ok(match interrupted {
+        Some(error) => ResponseBody::Interrupted(error, notice.into_bytes()),
+        None => ResponseBody::Oversized(notice),
+    })
 }
 
 const PREVIEW_BYTES: usize = 2048;
@@ -369,6 +424,23 @@ pub(crate) fn preserve_bytes(bytes: &[u8], characters: usize) -> String {
 mod tests {
     use super::*;
     use crate::test_support::saved_output;
+
+    #[tokio::test]
+    async fn oversized_response_preserves_the_whole_redacted_body() {
+        let (url, _requests, server) =
+            crate::test_support::server([(200, "prefix secret λ suffix".into())]).await;
+        let response = reqwest::get(url).await.unwrap();
+        let ResponseBody::Oversized(notice) =
+            receive_response(response, 8, &[b"secret"]).await.unwrap()
+        else {
+            panic!("expected an oversized response");
+        };
+        assert_eq!(
+            saved_output(&notice),
+            "prefix [redacted] λ suffix".as_bytes()
+        );
+        server.await.unwrap();
+    }
 
     #[test]
     fn diagnostics_redact_split_and_overlapping_secrets_without_changing_other_bytes() {

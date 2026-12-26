@@ -119,12 +119,14 @@ impl App {
         if let Err(error) = self.file_completion.workspace(workspace, cache) {
             self.error = Some(format!("Could not start file search: {error:#}"));
         }
-        let (text, ranges): (&str, &[_]) = if self.draft_session.is_some() {
-            (&self.new_draft.message, &self.new_draft.collapsed_pastes)
+        let (text, ranges, attachments): (&str, &[_], &[_]) = if self.draft_session.is_some() {
+            let draft = &self.new_draft;
+            (&draft.message, &draft.collapsed_pastes, &draft.attachments)
         } else if let Some(session) = &self.current_session {
-            (&session.draft.text, &session.draft.collapsed_pastes)
+            let draft = &session.draft;
+            (&draft.text, &draft.collapsed_pastes, &draft.attachments)
         } else {
-            ("", &[])
+            ("", &[], &[])
         };
         let (mut editor, pastes) = crate::pastes::Pastes::restore(text, ranges);
         self.imports.last_paste = None;
@@ -134,13 +136,7 @@ impl App {
         self.editor = editor;
         self.file_completion.scan_skills(&self.editor);
         self.attachment_epoch += 1;
-        self.attachments = if self.draft_session.is_some() {
-            self.new_draft.attachments.clone()
-        } else {
-            self.current_session
-                .as_ref()
-                .map_or_else(Vec::new, |s| s.draft.attachments.clone())
-        };
+        self.attachments = attachments.to_vec();
         self.draft_dirty = false;
         if self.active_questionnaire.is_none() {
             self.spellcheck.draft.clear();

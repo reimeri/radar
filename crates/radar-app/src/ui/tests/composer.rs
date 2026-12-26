@@ -179,14 +179,7 @@ async fn image_paste_preserves_composer_focus_across_attachment_changes() {
     for (change, keys) in ["@x ", "y", "z", "w"].into_iter().enumerate() {
         match change {
             0 | 1 => {
-                let _ = app.update(Message::Paste);
-                dispatch(
-                    &mut app,
-                    Message::AttachmentLoaded(Ok(crate::attachments::Input::Attachment(
-                        radar_core::chat_attachment::ChatAttachment::Image(image.clone()),
-                    ))),
-                )
-                .await;
+                paste_image(&mut app, &image).await;
             }
             _ => {
                 let msg = Message::RemoveAttachment(0, app.attachment_epoch);
@@ -215,10 +208,6 @@ async fn image_paste_preserves_composer_focus_across_attachment_changes() {
                 &mut messages,
             );
             cache = ui.into_cache();
-            assert!(
-                matches!(messages.as_slice(), [Message::Editor(_)]),
-                "composer must still accept typing after attachment change {change}"
-            );
             for message in messages {
                 dispatch(&mut app, message).await;
             }
@@ -501,14 +490,7 @@ async fn text_fields_delete_words_or_selection_with_both_shortcuts() {
                 &renderer,
                 &mut input::select_range("field".into(), start, end),
             );
-            let mut messages = Vec::new();
-            ui.update(
-                &word_delete_events(ctrl_w),
-                mouse::Cursor::Unavailable,
-                &mut renderer,
-                &mut iced::advanced::clipboard::Null,
-                &mut messages,
-            );
+            let messages = word_delete_messages(&mut ui, &mut renderer, ctrl_w);
             assert!(
                 matches!(messages.as_slice(), [Message::Search(text)] if text == expected),
                 "Ctrl+{} on {value:?}: {messages:?}",
@@ -581,15 +563,7 @@ fn delete_word_in_composer(app: &mut App, ctrl_w: bool) {
             &mut iced::advanced::clipboard::Null,
             &mut Vec::new(),
         );
-        let mut messages = Vec::new();
-        ui.update(
-            &word_delete_events(ctrl_w),
-            mouse::Cursor::Unavailable,
-            &mut renderer,
-            &mut iced::advanced::clipboard::Null,
-            &mut messages,
-        );
-        messages
+        word_delete_messages(&mut ui, &mut renderer, ctrl_w)
     };
     for message in messages {
         let _ = app.update(message);

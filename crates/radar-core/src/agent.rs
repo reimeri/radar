@@ -565,11 +565,9 @@ impl Harness {
         (summaries.values().cloned().collect(), active)
     }
     #[cfg(test)]
-    pub fn evict_inactive(&self, selected: Option<&str>) -> Result<()> {
+    pub fn evict_inactive(&self) -> Result<()> {
         for c in self.all() {
-            if Some(c.id.as_str()) != selected {
-                self.evict_idle(&c.id)?;
-            }
+            self.evict_idle(&c.id)?;
         }
         Ok(())
     }
@@ -1147,6 +1145,8 @@ fn commit_progress(session: &mut Session) {
     }
 }
 
+const INTERRUPTED_CALL: &str = "Execution interrupted. It may have performed side effects. Inspect the workspace before deciding whether to retry; do not assume it did nothing. Runtime cell IDs are no longer valid after restart.";
+
 fn repair_calls(session: &mut Session) {
     commit_progress(session);
     let completed: HashSet<_> = session
@@ -1162,7 +1162,7 @@ fn repair_calls(session: &mut Session) {
         .collect();
     let missing: Vec<_> = session.input.iter()
         .filter(|v| is_tool_call(v) && v["call_id"].as_str().is_some_and(|id| !completed.contains(id)))
-        .map(|call| json!({"type":if call["type"]=="custom_tool_call" {"custom_tool_call_output"}else{"function_call_output"},"call_id":call["call_id"],"output":"Execution interrupted. It may have performed side effects. Inspect the workspace before deciding whether to retry; do not assume it did nothing. Runtime cell IDs are no longer valid after restart."})).collect();
+        .map(|call| json!({"type":if call["type"]=="custom_tool_call" {"custom_tool_call_output"}else{"function_call_output"},"call_id":call["call_id"],"output":INTERRUPTED_CALL})).collect();
     for output in missing {
         if let Some(entry) = session
             .entries

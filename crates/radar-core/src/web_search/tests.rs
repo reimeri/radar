@@ -5,23 +5,11 @@ use crate::{
     test_support::server,
 };
 use std::sync::Mutex;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 fn fixture() -> (tempfile::TempDir, Store, WebSearch, Arc<Mutex<String>>) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path().into()).unwrap();
-    store
-        .write(
-            "auth.json",
-            &Credentials {
-                access_token: "fixture-access".into(),
-                refresh_token: "fixture-refresh".into(),
-                expires_at: now() + 3600,
-                account_id: Some("fixture-account".into()),
-                email: None,
-            },
-        )
-        .unwrap();
+    let store = crate::test_support::authenticated_store(dir.path().into());
     let model = Arc::new(Mutex::new("fixture-selected-model".to_owned()));
     let selected = model.clone();
     let web = WebSearch::new(
@@ -59,7 +47,7 @@ fn commands_match_all_ten_operations_and_reject_invalid_arguments() {
         json!({"screenshot":[{"ref_id":"x","pageno":-1}]}),
         json!({"sports":[{"fn":"rankings","league":"nba"}]}),
         json!({"search_query":[{"q":"hi","typo":true}]}),
-        json!({"literature_search_query":[{"q":"papers"}]}),
+        json!({"time":[{"utc_offset":"+00:00"}],"literature_search_query":[{"q":"papers"}]}),
         json!({"search_query":[{"q":"a"},{"q":"b"},{"q":"c"},{"q":"d"}]}),
         json!({"search_query":[{"q":"a"},{"q":"b"},{"q":"c"},{"q":"d"},{"q":"e"}],"response_length":"long"}),
     ] {
@@ -171,8 +159,11 @@ async fn http_and_malformed_failures_preserve_details_without_replay() {
     assert!(error.to_string().contains("429"));
     assert!(!error.to_string().contains("service λ"));
     let failure = error.downcast_ref::<Failure>().unwrap();
-    assert!(failure.metadata.details.contains("service λ"));
-    assert!(failure.metadata.details.contains("[redacted]"));
+    let diagnostic: Value = serde_json::from_str(&failure.metadata.details).unwrap();
+    assert_eq!(
+        diagnostic["response_body"],
+        format!("{large_error} [redacted] [redacted]")
+    );
     assert!(!failure.metadata.details.contains("fixture-access"));
     assert!(!failure.metadata.details.contains("fixture-refresh"));
 
@@ -190,11 +181,10 @@ async fn http_and_malformed_failures_preserve_details_without_replay() {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     web.endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let partial = r#"{"output":"incomplete","results":[{"private":"partial-ui-only"}"#;
+    let partial = r#"{"output":"incomplete","results":[{"private":"partial-ui-only"}]}"#;
     let truncated_server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buffer = [0; 4096];
-        assert!(socket.read(&mut buffer).await.unwrap() > 0);
+        crate::test_support::read_request(&mut socket).await;
         socket
             .write_all(
                 format!(
@@ -231,17 +221,25 @@ async fn cancellation_drops_an_inflight_request() {
     assert!(futures_util::FutureExt::now_or_never(listener.accept()).is_none());
 
     let cancel = CancellationToken::new();
-    let stop = cancel.clone();
-    let caller = tokio::spawn(async move { web.call(args, &cancel).await });
-    let (mut socket, _) = listener.accept().await.unwrap();
-    let mut bytes = [0; 4096];
-    assert!(socket.read(&mut bytes).await.unwrap() > 0);
-    stop.cancel();
-    assert!(caller.await.unwrap().is_err());
+    let caller = web.call(args, &cancel);
+    tokio::pin!(caller);
+    let _socket = tokio::select! {
+        _ = &mut caller => panic!("web call finished before cancellation"),
+        socket = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            crate::test_support::read_request(&mut socket).await;
+            socket
+        } => socket,
+    };
+    cancel.cancel();
+    assert!(matches!(
+        futures_util::FutureExt::now_or_never(caller),
+        Some(Err(_))
+    ));
 }
 
 #[test]
-fn large_metadata_is_durable_and_does_not_make_unsafe_links_clickable() {
+fn metadata_retains_unknown_fields_and_excludes_unsafe_links() {
     let results = vec![
         json!({"url":"javascript:alert(1)","title":"unsafe"}),
         json!({"url":"data:text/html,hi","title":"data"}),
@@ -264,7 +262,7 @@ async fn code_mode_returns_text_only_persists_metadata() {
         store::{Entry, EntryKind},
     };
     let (dir, store, mut web, _) = fixture();
-    let (url, mut requests, server) = server(vec![(
+    let (url, _requests, server) = server(vec![(
         200,
         json!({"output":"Visible result","results":[{"type":"new_kind","secret_marker":"ui-only"}]})
             .to_string(),
@@ -335,7 +333,6 @@ async fn code_mode_returns_text_only_persists_metadata() {
     assert!(!result.failed);
     assert!(result.summary().contains("Visible result"));
     assert!(!result.summary().contains("ui-only"));
-    requests.recv().await.unwrap();
     server.await.unwrap();
     session = store.load_session(&session_id).unwrap();
     assert_eq!(session.entries.len(), 1);

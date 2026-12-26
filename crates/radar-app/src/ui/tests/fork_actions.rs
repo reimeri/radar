@@ -88,7 +88,14 @@ async fn fork_separator_marks_the_inherited_boundary_with_and_without_new_messag
     assert!(!matches!(app.right_panel, Some(RightPanel::Forks(_))));
     assert!(app.fork_family().is_none());
     let without_parent = chat_text(&app);
-    assert_ne!(without_parent, transcript);
+    let deleted = displayed_text(app.fork_separator(&origin), Size::new(600., 100.));
+    assert!(!without_parent.contains(&marker_text));
+    assert_eq!(without_parent.matches(&deleted).count(), 1);
+    let marker = without_parent.find(&deleted).unwrap();
+    assert!(
+        without_parent.find("Inherited reply").unwrap() < marker
+            && marker < without_parent.find("Only on this branch").unwrap()
+    );
     h.remove(&id).unwrap();
     dispatch(&mut app, Message::Changed).await;
     assert!(app.presented_panel().is_none());

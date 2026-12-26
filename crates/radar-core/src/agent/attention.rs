@@ -137,9 +137,7 @@ mod tests {
         h.acknowledge_attention(earlier.unwrap()).unwrap();
         assert!(h.take_notifications().is_empty());
         h.flush().unwrap();
-        h.evict_inactive(None).unwrap();
-        let reloaded = h.load(&c.id).unwrap();
-        let state = reloaded.snapshot();
+        let state = store.load_session(&c.id).unwrap();
         assert!(!state.needs_attention && !state.interrupted);
         assert!(h.attention(&c.id).is_none());
         assert_eq!(state.draft.text, "Keep this unsent draft λ");

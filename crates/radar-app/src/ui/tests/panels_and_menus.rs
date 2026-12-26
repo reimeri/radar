@@ -103,15 +103,7 @@ async fn context_menu_icons_keep_labels_aligned_and_actions_reachable() {
                 MenuTarget::Project(project.clone())
             };
             app.context_menu = None;
-            let mut base_ui = iced_runtime::UserInterface::build(
-                app.view(),
-                iced::Size::new(width, height),
-                iced_runtime::user_interface::Cache::new(),
-                &mut renderer,
-            );
-            let mut base_bounds = UiBounds::default();
-            base_ui.operate(&renderer, &mut base_bounds);
-            drop(base_ui);
+            let base_bounds = ui_bounds(app.view(), Size::new(width, height));
             let base_labels: std::collections::HashSet<&str> = base_bounds
                 .labels
                 .iter()

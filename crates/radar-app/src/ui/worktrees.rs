@@ -1,3 +1,4 @@
+use super::Message::Worktree as msg;
 use super::*;
 use crate::worktrees::{Checkout, Repo};
 use iced::widget::column;
@@ -44,10 +45,6 @@ pub enum Operation {
     Open(PathBuf),
     Create(OsString),
     Remove(PathBuf),
-}
-
-fn msg(action: Action) -> Message {
-    Message::Worktree(action)
 }
 
 impl App {

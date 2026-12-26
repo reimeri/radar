@@ -438,23 +438,20 @@ impl CodeMode {
         state.yielded = false;
         state.parts.clear();
         state.output = OutputBuffer::default();
-        let (status, done, failed) = if state.done {
+        let done = state.done;
+        let failed = interrupted || state.error.is_some();
+        let status = if done {
             state.collected = true;
-            let status = match &state.error {
+            match &state.error {
                 Some(e) => format!(
                     "Script failed: {}",
                     crate::output::preserve_text(e, character_budget(tokens))
                 ),
                 None if interrupted => "Script cancelled".into(),
                 None => "Script completed".into(),
-            };
-            (status, true, interrupted || state.error.is_some())
+            }
         } else {
-            (
-                format!("Script running with cell ID {id}"),
-                false,
-                interrupted || state.error.is_some(),
-            )
+            format!("Script running with cell ID {id}")
         };
         drop(state);
         if done {
@@ -1091,7 +1088,16 @@ mod tests {
             }),
         );
         let cancel = CancellationToken::new();
-        let result = mode.exec_output("try { await tools.exec_command({bad:true}); } catch(e) {} text(await tools.exec_command({cmd:'printf payload; exit 7',login:false}));", "outer", &cancel).unwrap();
+        let result = mode
+            .exec_output(
+                r#"let rejected = false;
+                   try { await tools.exec_command({bad:true}); } catch { rejected = true; }
+                   if (!rejected) throw new Error('Malformed command resolved');
+                   text(await tools.exec_command({cmd:'printf payload; exit 7',login:false}));"#,
+                "outer",
+                &cancel,
+            )
+            .unwrap();
         assert!(
             !result.failed,
             "caught native failure and nonzero shell exit do not change JS semantics"
@@ -1227,7 +1233,8 @@ mod tests {
             )
             .unwrap();
         assert!(!next.failed);
-        assert_eq!(out.media().len() + next.media().len(), 2);
+        assert_eq!(out.media().len(), 1);
+        assert_eq!(next.media().len(), 1);
         assert!(
             mode.wait_output(&json!({"cell_id": id}).to_string(), &cancel)
                 .is_err()
@@ -1339,23 +1346,28 @@ text(await tools.write_stdin({session_id:start.session_id,yield_time_ms:300000})
         });
     }
 
-    #[test]
-    fn cancelled_cell_remains_active_until_native_callback_exits() {
+    fn blocked_observer() -> (
+        CodeMode,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let waiter = release.clone();
+        let (release, gate) = std::sync::mpsc::channel();
+        let gate = Mutex::new(gate);
         let mode = CodeMode::new(
             Arc::new(Shell::new(std::env::temp_dir())),
             Arc::new(move |_| {
                 entered_tx.send(()).unwrap();
-                let (lock, cv) = &*waiter;
-                let mut done = lock.lock().unwrap();
-                while !*done {
-                    done = cv.wait(done).unwrap();
-                }
+                gate.lock().unwrap().recv().unwrap();
                 Ok(())
             }),
         );
+        (mode, entered_rx, release)
+    }
+
+    #[test]
+    fn cancelled_cell_remains_active_until_native_callback_exits() {
+        let (mode, entered_rx, release) = blocked_observer();
         let result = mode
             .exec(
                 "await yield_control(); notify('blocked');",
@@ -1367,17 +1379,41 @@ text(await tools.write_stdin({session_id:start.session_id,yield_time_ms:300000})
         entered_rx.recv().unwrap();
         mode.stop_all();
         assert!(mode.is_executing(), "Stop must not hide live callbacks");
-        *release.0.lock().unwrap() = true;
-        release.1.notify_all();
+        release.send(()).unwrap();
         mode.shell().runtime().block_on(mode.settle_stopped_calls());
         assert!(!mode.is_executing());
     }
+
+    fn assert_completed(mode: &CodeMode, out: &Output, expected: &str, cancel: &CancellationToken) {
+        assert!(!out.failed, "{}", out.summary());
+        let Part::InputText { text } = out.parts.last().unwrap() else {
+            panic!()
+        };
+        assert_eq!(text, expected);
+        let id = out.cell_id.as_deref().unwrap();
+        assert!(
+            mode.wait_output(
+                &json!({"cell_id": id, "yield_time_ms": 0}).to_string(),
+                cancel,
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn timer_callbacks_yield_to_resolved_module_and_storage_failure_blocks_commands() {
         let mode = mode();
-        let result=mode.exec("function again(){setTimeout(again,0);} await new Promise(resolve=>setTimeout(()=>{resolve();again();},0));text('finished');","timer",&CancellationToken::new()).unwrap();
-        assert!(result.contains("Script completed"));
-        assert!(result.contains("finished"));
+        let cancel = CancellationToken::new();
+        let result = mode
+            .exec_output(
+                r#"function again(){setTimeout(again,0);}
+                   await new Promise(resolve=>setTimeout(()=>{resolve();again();},0));
+                   text('finished');"#,
+                "timer",
+                &cancel,
+            )
+            .unwrap();
+        assert_completed(&mode, &result, "finished", &cancel);
         let dir = tempfile::tempdir().unwrap();
         let blocked = CodeMode::new(
             Arc::new(Shell::new(dir.path().into())),
@@ -1452,20 +1488,7 @@ text(await tools.write_stdin({session_id:start.session_id,yield_time_ms:300000})
             "start λ crucial end".as_bytes()
         );
 
-        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let waiter = release.clone();
-        let waiting = CodeMode::new(
-            Arc::new(Shell::new(std::env::temp_dir())),
-            Arc::new(move |_| {
-                entered_tx.send(()).unwrap();
-                let mut ready = waiter.0.lock().unwrap();
-                while !*ready {
-                    ready = waiter.1.wait(ready).unwrap();
-                }
-                Ok(())
-            }),
-        );
+        let (waiting, entered_rx, release) = blocked_observer();
         let initial = waiting
             .exec_output(
                 "// @exec: {\"yield_time_ms\": 0}\nnotify('ready');text('start λ middle 界 end');",
@@ -1475,8 +1498,7 @@ text(await tools.write_stdin({session_id:start.session_id,yield_time_ms:300000})
             .unwrap();
         let id = initial.cell_id.unwrap();
         entered_rx.recv().unwrap();
-        *release.0.lock().unwrap() = true;
-        release.1.notify_all();
+        release.send(()).unwrap();
         let result = waiting
             .wait_output(
                 &json!({"cell_id": id, "max_tokens": 1}).to_string(),
@@ -1520,25 +1542,25 @@ text(await tools.write_stdin({session_id:start.session_id,yield_time_ms:300000})
         let mode = mode();
         let cancel = CancellationToken::new();
         let out = mode
-            .exec(
+            .exec_output(
                 "(async()=>{while(true) await Promise.resolve()})(); text('finished');",
                 "p",
                 &cancel,
             )
             .unwrap();
-        assert!(out.starts_with("Script completed"), "{out}");
+        assert_completed(&mode, &out, "finished", &cancel);
         let out = mode
-            .exec("text('before'); exit(); text('unreachable');", "p", &cancel)
+            .exec_output("text('before'); exit(); text('unreachable');", "p", &cancel)
             .unwrap();
-        assert!(out.starts_with("Script completed"), "{out}");
-        assert!(!out.contains("unreachable"));
+        assert_completed(&mode, &out, "before", &cancel);
+        assert!(!out.summary().contains("unreachable"));
     }
     #[test]
     fn pre_cancelled_calls_do_not_run_or_exhaust_cell_slots() {
         let mode = mode();
         let cancelled = CancellationToken::new();
         cancelled.cancel();
-        for _ in 0..40 {
+        for _ in 0..=CELL_LIMIT {
             assert!(mode.exec("store('ran', true);", "p", &cancelled).is_err());
         }
         let result = mode

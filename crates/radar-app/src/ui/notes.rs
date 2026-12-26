@@ -313,12 +313,10 @@ impl App {
             }
             Action::Images(path, action) => return self.note_image_action(path, action),
             Action::Edit(path, action) => {
-                if self.notes.active.as_ref() == Some(&path)
-                    && self.notes_editable()
-                    && !matches!(
-                        self.notes.notes[&path].status,
-                        Status::Loading | Status::LoadFailed(_)
-                    )
+                if self.notes_editable()
+                    && self
+                        .note_editor()
+                        .is_some_and(|(active, ..)| active == path)
                 {
                     self.edit_note(&path, action);
                 }

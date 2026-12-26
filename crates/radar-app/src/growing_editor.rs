@@ -556,24 +556,12 @@ impl<Message: Clone, H: Highlighter> Widget<Message, Theme, iced::Renderer>
                                 let x1 = x0 + step;
                                 let y1 = y0 + 1.;
                                 let base = vertices.len() as u32;
-                                vertices.extend_from_slice(&[
-                                    mesh::SolidVertex2D {
-                                        position: [x0, y0],
+                                vertices.extend([[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(
+                                    |position| mesh::SolidVertex2D {
+                                        position,
                                         color: packed,
                                     },
-                                    mesh::SolidVertex2D {
-                                        position: [x1, y0],
-                                        color: packed,
-                                    },
-                                    mesh::SolidVertex2D {
-                                        position: [x1, y1],
-                                        color: packed,
-                                    },
-                                    mesh::SolidVertex2D {
-                                        position: [x0, y1],
-                                        color: packed,
-                                    },
-                                ]);
+                                ));
                                 indices.extend_from_slice(&[
                                     base,
                                     base + 1,
@@ -774,6 +762,36 @@ mod tests {
         );
     }
 
+    fn first_row_width(value: &str) -> f32 {
+        shaped_editor(value, 200., 100.)
+            .buffer()
+            .layout_runs()
+            .next()
+            .unwrap()
+            .line_w
+    }
+
+    fn ligature_bounds(
+        editor: &graphics_text::Editor,
+        value: &str,
+        start: usize,
+        end: usize,
+    ) -> (f32, f32, bool) {
+        let cluster: Vec<_> = editor
+            .buffer()
+            .layout_runs()
+            .flat_map(|run| run.glyphs)
+            .filter(|glyph| glyph.start == start && glyph.end == end)
+            .collect();
+        assert!(
+            !cluster.is_empty(),
+            "fixture {value:?} must form a ligature"
+        );
+        let left = cluster.iter().map(|g| g.x).reduce(f32::min).unwrap();
+        let right = cluster.iter().map(|g| g.x + g.w).reduce(f32::max).unwrap();
+        (left, right, cluster[0].level.is_rtl())
+    }
+
     fn caret(editor: &graphics_text::Editor) -> Point {
         use iced::advanced::text::{Editor as _, editor::Selection};
         let Selection::Caret(point) = editor.selection() else {
@@ -914,21 +932,7 @@ mod tests {
             ("لا", 0, 2, 4, Motion::Left, Motion::Right),
         ] {
             let mut editor = shaped_editor(value, 400., 100.);
-            let (left, right, rtl) = {
-                let cluster: Vec<_> = editor
-                    .buffer()
-                    .layout_runs()
-                    .flat_map(|run| run.glyphs)
-                    .filter(|glyph| glyph.start == start && glyph.end == end)
-                    .collect();
-                assert!(
-                    !cluster.is_empty(),
-                    "fixture {value:?} must form a ligature"
-                );
-                let left = cluster.iter().map(|g| g.x).reduce(f32::min).unwrap();
-                let right = cluster.iter().map(|g| g.x + g.w).reduce(f32::max).unwrap();
-                (left, right, cluster[0].level.is_rtl())
-            };
+            let (left, right, rtl) = ligature_bounds(&editor, value, start, end);
             editor.perform(Action::Move(Motion::DocumentStart));
             while editor.cursor().position.column < start {
                 editor.perform(Action::Move(forward));
@@ -1008,12 +1012,7 @@ mod tests {
         assert!((caret(&editor).x - before.x).abs() < 0.5);
         assert!(caret(&editor).y >= viewport_h);
 
-        let fi_w = shaped_editor("fi", 200., 100.)
-            .buffer()
-            .layout_runs()
-            .next()
-            .unwrap()
-            .line_w;
+        let fi_w = first_row_width("fi");
         let mut editor = shaped_editor("fifi", fi_w * 1.25, 100.);
         editor.update(
             Size::new(fi_w * 1.25, 100.),
@@ -1047,12 +1046,7 @@ mod tests {
         let rtl_side = caret(&editor);
         assert!(ltr_side.x < rtl_side.x);
 
-        let fi_space_w = shaped_editor("fi ", 200., 100.)
-            .buffer()
-            .layout_runs()
-            .next()
-            .unwrap()
-            .line_w;
+        let fi_space_w = first_row_width("fi ");
         let mut editor = shaped_editor("fi    fi", fi_space_w + 0.5, 100.);
         let runs: Vec<_> = editor.buffer().layout_runs().collect();
         assert_eq!(runs.len(), 2);
@@ -1111,21 +1105,7 @@ mod tests {
             ("x لَا", 2, 6, 8, Motion::Right, Motion::Left),
         ] {
             let mut editor = shaped_editor(value, 400., 100.);
-            let (left, right) = {
-                let cluster: Vec<_> = editor
-                    .buffer()
-                    .layout_runs()
-                    .flat_map(|run| run.glyphs)
-                    .filter(|glyph| glyph.start == start && glyph.end == end)
-                    .collect();
-                assert!(
-                    !cluster.is_empty(),
-                    "fixture {value:?} must form a ligature"
-                );
-                let left = cluster.iter().map(|g| g.x).reduce(f32::min).unwrap();
-                let right = cluster.iter().map(|g| g.x + g.w).reduce(f32::max).unwrap();
-                (left, right)
-            };
+            let (left, right, _) = ligature_bounds(&editor, value, start, end);
             let full_width = right - left;
             for (anchor, motion, from, to) in [
                 (start, forward, start, middle),
@@ -1183,12 +1163,7 @@ mod tests {
         );
         assert!(rectangles[0].x + rectangles[0].width < rectangles[1].x);
 
-        let fi_space_w = shaped_editor("fi ", 200., 100.)
-            .buffer()
-            .layout_runs()
-            .next()
-            .unwrap()
-            .line_w;
+        let fi_space_w = first_row_width("fi ");
         let wrap_w = fi_space_w + 0.5;
         let mut editor = shaped_editor("prefix\nfi fi\n\nfi", wrap_w, 200.);
         editor.move_to(Cursor {
@@ -1544,10 +1519,6 @@ mod tests {
                     Event::Mouse(mouse::Event::CursorMoved { position: end }),
                     end,
                 ),
-                (
-                    Event::Mouse(mouse::Event::CursorMoved { position: end }),
-                    end,
-                ),
                 (release(), end),
             ],
         );
@@ -1608,23 +1579,33 @@ mod tests {
 
     #[test]
     fn mixed_wheel_seek_batches_and_fractional_viewports_reach_the_requested_position() {
-        let mut editor = Editor::new(&["line"; 30].join("\n"));
+        let value = ["line"; 30].join("\n");
+        let wheel = || {
+            (
+                Event::Mouse(mouse::Event::WheelScrolled {
+                    delta: mouse::ScrollDelta::Lines { x: 0., y: -1. },
+                }),
+                Point::new(30., 30.),
+            )
+        };
+        let mut reference = Editor::new(&value);
+        let node = reference.layout(400.);
+        reference.events(&node, &[wheel()]);
+        let node = reference.layout(400.);
+        let shifted = reference.bar(&node).unwrap().thumb;
+
+        let mut editor = Editor::new(&value);
+        let node = editor.layout(400.);
+        let initial = editor.bar(&node).unwrap().thumb;
+        let point = Point::new(shifted.center_x(), shifted.y + shifted.height * 0.9);
+        assert!(shifted.contains(point) && !initial.contains(point));
+        editor.events(&node, &[wheel(), (press(), point), (release(), point)]);
         let node = editor.layout(400.);
         let bar = editor.bar(&node).unwrap();
+        assert!((bar.thumb.y - shifted.y).abs() < 1.);
+
         let center = bar.track.center();
-        editor.events(
-            &node,
-            &[
-                (
-                    Event::Mouse(mouse::Event::WheelScrolled {
-                        delta: mouse::ScrollDelta::Lines { x: 0., y: -1. },
-                    }),
-                    Point::new(30., 30.),
-                ),
-                (press(), center),
-                (release(), center),
-            ],
-        );
+        editor.events(&node, &[(press(), center), (release(), center)]);
         let node = editor.layout(400.);
         let bar = editor.bar(&node).unwrap();
         assert!((bar.thumb.center_y() - bar.track.center_y()).abs() < 1.);

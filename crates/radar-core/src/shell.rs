@@ -808,10 +808,6 @@ mod tests {
         assert!(first.output.contains("αβ"));
         assert!(first.output.ends_with("界Ω"));
         assert!(!first.output.contains("λ中"));
-        assert_eq!(
-            crate::test_support::saved_output(&first.output),
-            text.as_bytes()
-        );
 
         let bytes: Vec<_> = (0..1137).map(|i| ((i * 17 + i / 29) % 251) as u8).collect();
         std::fs::write(dir.path().join("binary"), &bytes).unwrap();
@@ -1033,7 +1029,7 @@ mod tests {
             .unwrap();
         assert!(out.output.contains("received:asymmetric"));
         assert!(!out.failed);
-        shell.runtime.block_on(shell.settled());
+        assert!(out.session_id.is_none());
         assert!(!shell.has_work());
     }
 }

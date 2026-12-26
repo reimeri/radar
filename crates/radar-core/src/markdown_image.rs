@@ -257,8 +257,9 @@ mod tests {
             .write_to(&mut encoded, image::ImageFormat::Png)
             .unwrap();
         let png = encoded.into_inner();
-        assert!(png.len() > 1024);
-        assert!(crate::media::decode_image(&png[..1024]).is_err());
+        let split = Probe::default().next;
+        assert!(png.len() > split);
+        assert!(crate::media::decode_image(&png[..split]).is_err());
         let expected = png.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/image", listener.local_addr().unwrap());
@@ -275,9 +276,9 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            socket.write_all(&png[..1024]).await.unwrap();
+            socket.write_all(&png[..split]).await.unwrap();
             blocked.await.unwrap();
-            socket.write_all(&png[1024..]).await.unwrap();
+            socket.write_all(&png[split..]).await.unwrap();
         });
         let (notify, mut dimensions) = tokio::sync::mpsc::unbounded_channel();
         let reading = tokio::spawn(async move {
@@ -306,19 +307,27 @@ mod tests {
     #[tokio::test]
     async fn remote_byte_limit_applies_with_and_without_content_length() {
         let limit = 1024;
-        let (url, job) = serve(
-            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", limit + 1),
-            vec![],
-        )
-        .await;
-        assert!(fetch(&url, limit).await.is_err());
-        job.await.unwrap();
-        let (url, job) = serve(
-            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".into(),
-            vec![0; limit + 1],
-        )
-        .await;
-        assert!(fetch(&url, limit).await.is_err());
-        job.await.unwrap();
+        for declared in [true, false] {
+            for length in [limit, limit + 1] {
+                let body = vec![b'x'; length];
+                let header = if declared {
+                    format!("Content-Length: {length}\r\n")
+                } else {
+                    String::new()
+                };
+                let (url, job) = serve(
+                    format!("HTTP/1.1 200 OK\r\n{header}Connection: close\r\n\r\n"),
+                    body.clone(),
+                )
+                .await;
+                let result = fetch(&url, limit).await;
+                if length == limit {
+                    assert_eq!(result.unwrap(), body);
+                } else {
+                    assert!(!result.unwrap_err().is::<reqwest::Error>());
+                }
+                job.await.unwrap();
+            }
+        }
     }
 }

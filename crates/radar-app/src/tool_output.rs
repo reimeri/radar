@@ -131,7 +131,6 @@ impl Output {
             let mut resume = self.rows.pop().map_or(0, |r| r.start);
             let rewind_prev = self.rows.last().is_some_and(|prev| prev.end == resume)
                 || (delta.starts_with('\n')
-                    && prev_len > 0
                     && self.text.borrow().display.as_bytes()[prev_len - 1] == b'\r'
                     && resume == prev_len);
             if rewind_prev && let Some(prev_row) = self.rows.pop() {
@@ -157,8 +156,7 @@ impl Output {
             text.display = display;
             text.invalidate_units();
         }
-        self.rows.clear();
-        self.reflow_from(0);
+        self.reflow();
     }
     fn reflow(&mut self) {
         self.rows.clear();
@@ -308,11 +306,18 @@ mod tests {
         assert!(other.contains("\"query\": \"λ\""));
         assert!(other.contains("\"limit\": 3"));
         assert!(other.contains("done"));
-        assert!(other.lines().count() > 4);
+        let query = other
+            .lines()
+            .position(|line| line.contains("\"query\""))
+            .unwrap();
+        let limit = other
+            .lines()
+            .position(|line| line.contains("\"limit\""))
+            .unwrap();
+        assert_ne!(query, limit);
 
         let partial = display("exec_command", "{\"cmd\":", "", false);
         assert!(partial.contains("{\"cmd\":"));
-        assert!(partial.len() > "{\"cmd\":".len());
     }
 
     #[test]

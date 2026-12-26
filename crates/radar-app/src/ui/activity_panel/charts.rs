@@ -51,11 +51,18 @@ pub(super) fn meter(value: f64, peak: f64, color: Color) -> Element<'static, Mes
         .into()
 }
 
-pub(super) fn axis(left: String, middle: String, right: String) -> Element<'static, Message> {
+pub(super) fn axis(period: u64, left: NaiveDate, right: NaiveDate) -> Element<'static, Message> {
+    let date_format = if period == 365 {
+        "%b %-d, %Y"
+    } else {
+        "%b %-d"
+    };
     row![
-        muted(left).width(Fill),
-        muted(middle).center().width(Fill),
-        muted(right).width(Fill).align_x(Right)
+        muted(left.format(date_format).to_string()).width(Fill),
+        space().width(Fill),
+        muted(right.format(date_format).to_string())
+            .width(Fill)
+            .align_x(Right)
     ]
     .into()
 }

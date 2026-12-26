@@ -193,7 +193,6 @@
           RADAR_MEDIA_TOOLS = "${mediaTools}/bin";
           RADAR_PDF_TOOLS = "${pkgs.poppler-utils}/bin";
           RADAR_DICTIONARY_DIR = spellingData;
-          RADAR_TEST_DICTIONARY_DIR = spellingData;
           preCheck = ''
             export VK_DRIVER_FILES="$RADAR_TEST_VULKAN_ICD"
             unset VK_ICD_FILENAMES
@@ -324,7 +323,6 @@
           RADAR_MEDIA_TOOLS = "${mediaTools}/bin";
           RADAR_PDF_TOOLS = "${pkgs.poppler-utils}/bin";
           RADAR_DICTIONARY_DIR = spellingData;
-          RADAR_TEST_DICTIONARY_DIR = spellingData;
           RADAR_BROWSER_HOST = "${browser}/libexec/radar/radar-browser";
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           shellHook = ''

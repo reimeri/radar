@@ -314,21 +314,15 @@ impl App {
                     state.overview = metric;
                 }
             }
-            Action::Month(date) => {
-                if tab == Tab::Overview {
-                    state.calendar = state.overview;
-                    state.tab = Tab::Calendar;
-                }
-                state.scope = calendar::Scope::month(date, today);
-                state.shown = PAGE;
-            }
-            Action::Day(day) => {
+            Action::Month(day) | Action::Day(day) => {
                 if tab == Tab::Overview {
                     state.calendar = state.overview;
                 }
                 state.tab = Tab::Calendar;
                 state.shown = PAGE;
-                state.scope = if tab == Tab::Calendar && state.scope == calendar::Scope::Day(day) {
+                state.scope = if matches!(action, Action::Month(_))
+                    || (tab == Tab::Calendar && state.scope == calendar::Scope::Day(day))
+                {
                     calendar::Scope::month(day, today)
                 } else {
                     calendar::Scope::Day(day)

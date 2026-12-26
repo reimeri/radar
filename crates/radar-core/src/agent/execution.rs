@@ -189,11 +189,9 @@ impl Harness {
                 }
             }
         }.await;
-        if result.is_err() {
-            let dropped = result
-                .as_ref()
-                .is_err_and(|error| crate::provider::FailureKind::Interrupted.matches(error))
-                && !cancel.is_cancelled();
+        if let Err(error) = &result {
+            let dropped =
+                crate::provider::FailureKind::Interrupted.matches(error) && !cancel.is_cancelled();
             if !dropped {
                 work_cancel.cancel();
             }
@@ -406,8 +404,7 @@ async fn execute_call(
             .results
             .insert(index, history);
     });
-    conversation.save_async().await?;
-    Ok(())
+    conversation.save_async().await
 }
 
 #[cfg(test)]

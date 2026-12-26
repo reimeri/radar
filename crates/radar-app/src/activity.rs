@@ -641,10 +641,6 @@ mod tests {
         );
         assert!(!summary.show_failures());
         assert_eq!(summary.thinking, "Checking λ cancellation");
-        assert_eq!(
-            p.source[1].text,
-            "**Inspecting configuration**\nFull first body"
-        );
     }
     #[test]
     fn group_labels_count_new_and_resumed_subagents_by_profile() {
@@ -709,12 +705,15 @@ mod tests {
                 EntryKind::Reply { final_at: None },
                 "I will check both",
             ),
-            tool("a", "exec_command", Some("outer"), false, false),
-            tool("b", "exec_command", Some("outer"), false, false),
         ]
         .into();
         let mut p = Projection::default();
         p.sync(&source);
+        assert_eq!(p.block(0).unwrap().summary.tools, 1);
+        source.push(tool("a", "exec_command", Some("outer"), false, false));
+        source.push(tool("b", "exec_command", Some("outer"), false, false));
+        assert_eq!(p.sync(&source), Some(0));
+        assert_eq!(p.block(0).unwrap().summary.tools, 0);
         let summary = &p.block(2).unwrap().summary;
         assert_eq!(summary.running, 2);
         if let EntryKind::Tool {

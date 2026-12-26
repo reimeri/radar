@@ -35,10 +35,10 @@ pub fn authenticated_store(root: PathBuf) -> Store {
         .write(
             "auth.json",
             &crate::auth::Credentials {
-                access_token: "fixture".into(),
-                refresh_token: "fixture".into(),
+                access_token: "fixture-access".into(),
+                refresh_token: "fixture-refresh".into(),
                 expires_at: crate::store::now() + 3600,
-                account_id: Some("fixture".into()),
+                account_id: Some("fixture-account".into()),
                 email: None,
             },
         )
@@ -164,14 +164,8 @@ pub async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
         }
     };
     let headers = String::from_utf8_lossy(&bytes[..header_end]);
-    let length: usize = headers
-        .lines()
-        .find_map(|line| {
-            line.to_lowercase()
-                .strip_prefix("content-length: ")
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| "0".into())
+    let length: usize = header(&headers, "content-length")
+        .unwrap_or("0")
         .parse()
         .unwrap();
     while bytes.len() < header_end + length {

@@ -165,17 +165,9 @@ impl Auth {
         let status = response.status();
         if !status.is_success() {
             let bytes = response.bytes().await?;
-            let secrets = [
-                credentials.access_token.as_bytes(),
-                credentials.refresh_token.as_bytes(),
-            ];
-            let mut redacted = Vec::new();
-            crate::output::redact_prefix(&mut bytes.to_vec(), &secrets, true, |part| {
-                redacted.extend_from_slice(part)
-            });
             anyhow::bail!(
                 "Account request failed ({status}): {}",
-                super::service_error(&redacted)
+                credentials.service_error(&bytes)
             );
         }
         Ok(response)

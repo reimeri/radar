@@ -1,8 +1,6 @@
 use super::*;
 
-#[tokio::test]
-async fn git_refreshes_on_selection_idle_ticks_and_refocus() {
-    let mut app = app();
+fn empty_git_repo() -> tempfile::TempDir {
     let repo = tempfile::tempdir().unwrap();
     let output = std::process::Command::new("git")
         .args(["init", "--template=", "--initial-branch=main"])
@@ -10,6 +8,13 @@ async fn git_refreshes_on_selection_idle_ticks_and_refocus() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    repo
+}
+
+#[tokio::test]
+async fn git_refreshes_on_selection_idle_ticks_and_refocus() {
+    let mut app = app();
+    let repo = empty_git_repo();
     let file = repo.path().join("new.txt");
     std::fs::write(&file, "one\ntwo\n").unwrap();
 
@@ -127,22 +132,37 @@ async fn footer_hides_whole_items_in_priority_order_without_wrapping() {
         crate::git::Info::Changes {
             unreadable: 0,
             branch: "main".into(),
-            added: 0,
-            removed: 0,
+            added: 17,
+            removed: 23,
         },
     );
-    let mut renderer = header_renderer();
-    let mut label_counts = Vec::new();
-    for width in [20., 180., 380., 700.] {
-        let mut ui = iced_runtime::UserInterface::build(
-            app.footer_content(app.current().unwrap(), width),
+    let mut session = app.current().unwrap().clone();
+    session.usage.input = 731;
+    let mut states = Vec::new();
+    let mut previous_count = 0;
+    for width in (20..=700).step_by(30) {
+        let width = width as f32;
+        let bounds = ui_bounds(
+            app.footer_content(&session, width),
             iced::Size::new(width, 100.),
-            Default::default(),
-            &mut renderer,
         );
-        let mut bounds = UiBounds::default();
-        ui.operate(&renderer, &mut bounds);
-        label_counts.push(bounds.labels.len());
+        let contains = |value: &str| bounds.labels.iter().any(|(label, _)| label == value);
+        let git = contains("main");
+        let project = contains("footer-project");
+        for count in ["17", "23"] {
+            assert_eq!(
+                bounds
+                    .labels
+                    .iter()
+                    .any(|(label, _)| label.ends_with(count)),
+                git
+            );
+        }
+        let context = bounds.labels.iter().any(|(label, _)| label.contains("731"));
+        assert_eq!(context, !bounds.labels.is_empty());
+        assert!(bounds.labels.len() >= previous_count);
+        previous_count = bounds.labels.len();
+        states.push((context, git, project));
         if let Some((_, first)) = bounds.labels.first() {
             let baseline = first.center_y();
             assert!(
@@ -154,14 +174,15 @@ async fn footer_hides_whole_items_in_priority_order_without_wrapping() {
             );
         }
     }
-    assert_eq!(label_counts[0], 0, "tiny width drops all footer items");
-    assert!(
-        label_counts.windows(2).all(|w| w[0] <= w[1]),
-        "wider footers must not show fewer items: {label_counts:?}"
-    );
-    assert!(
-        label_counts[1] < *label_counts.last().unwrap(),
-        "narrow widths should drop some items gracefully: {label_counts:?}"
+    states.dedup();
+    assert_eq!(
+        states,
+        [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true)
+        ]
     );
 }
 
@@ -239,13 +260,8 @@ async fn footer_selector_outside_click_focuses_editor_and_activates_buttons() {
     let mut bounds = UiBounds::default();
     ui.operate(&renderer, &mut bounds);
     let session = app.current().unwrap();
-    let selector = bounds
-        .label(&format!(
-            "{} {}",
-            model(&session.model).unwrap().name,
-            effort_name(&session.effort)
-        ))
-        .center();
+    let picker = ui_bounds(app.model_selector(session, false), size);
+    let selector = bounds.label(&picker.labels[0].0).center();
     let mut cache = ui.into_cache();
     for event in [
         mouse::Event::ButtonPressed(mouse::Button::Left),
@@ -286,16 +302,8 @@ async fn footer_selector_outside_click_focuses_editor_and_activates_buttons() {
 async fn changes_counts_toggle_panel_and_refresh_expanded_file_after_same_size_edit() {
     use super::changes::Action;
     let mut app = app();
-    let repo = tempfile::tempdir().unwrap();
+    let repo = empty_git_repo();
     let root = repo.path();
-    assert!(
-        std::process::Command::new("git")
-            .args(["init", "-q", "--template="])
-            .current_dir(root)
-            .status()
-            .unwrap()
-            .success()
-    );
     let directory = "src/nested/component/with/a/long/directory/name";
     std::fs::create_dir_all(root.join(directory)).unwrap();
     let path = Path::new(directory).join("new.txt");

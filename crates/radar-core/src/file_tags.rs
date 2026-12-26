@@ -77,13 +77,9 @@ impl Attachment {
             ));
         }
         if let Err(error) = self.materialize() {
-            if self.recording.is_some()
-                && error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            {
+            if crate::is_missing(&error) {
                 return Ok(format!(
-                    "{header} Recording snapshot missing. Ask the user to reattach the file."
+                    "{header} Snapshot missing. Ask the user to reattach the file."
                 ));
             }
             return Err(error);
@@ -374,9 +370,6 @@ pub(crate) fn capture_reusing(
     text: &str,
 ) -> Result<Vec<Attachment>> {
     let paths = mentions(text);
-    if paths.is_empty() {
-        return Ok(vec![]);
-    }
     let mut seen = HashSet::new();
     let mut attachments = Vec::new();
     let mut remaining = INLINE_MESSAGE_BYTES;
@@ -624,21 +617,30 @@ $"unfinished
             .filter_map(|file| file.inline.as_ref())
             .map(String::len)
             .sum();
-        assert!(inline_bytes <= INLINE_MESSAGE_BYTES);
-        assert!(files.iter().any(|file| file.inline.is_none()));
-        let overflow = files.last().unwrap();
-        let restored: Attachment =
-            serde_json::from_str(&serde_json::to_string(overflow).unwrap()).unwrap();
-        assert!(
-            restored
-                .project()
-                .unwrap()
-                .contains(&restored.bytes.to_string())
-        );
         assert_eq!(
-            fs::read(&restored.snapshot).unwrap(),
-            vec![b'a' + (count - 1) as u8; INLINE_FILE_BYTES]
+            inline_bytes,
+            INLINE_MESSAGE_BYTES / INLINE_FILE_BYTES * INLINE_FILE_BYTES
         );
+        let overflow = files.last().unwrap();
+        assert!(overflow.inline.is_none());
+        let mut restored: Attachment =
+            serde_json::from_str(&serde_json::to_string(overflow).unwrap()).unwrap();
+        restored.spill = storage.path().join("rehydrated/snapshot");
+        let projected = restored.project().unwrap();
+        assert!(projected.contains(restored.spill.to_str().unwrap()));
+        assert!(projected.contains(&INLINE_FILE_BYTES.to_string()));
+        let expected = vec![b'a' + (count - 1) as u8; INLINE_FILE_BYTES];
+        assert_eq!(fs::read(&restored.spill).unwrap(), expected);
+        assert_eq!(fs::read(&restored.snapshot).unwrap(), expected);
+        fs::remove_file(&restored.spill).unwrap();
+        fs::remove_file(&restored.snapshot).unwrap();
+        let mut wire = restored.content();
+        crate::media::project(&mut wire, false).unwrap();
+        assert_eq!(wire["type"], "input_text");
+        let notice = wire["text"].as_str().unwrap();
+        assert!(notice.contains(&restored.name));
+        assert!(!notice.contains(restored.spill.to_str().unwrap()));
+        assert!(!restored.spill.exists());
     }
     #[test]
     fn overflow_and_binary_are_preserved_without_count_cutoffs() {
@@ -672,8 +674,10 @@ $"unfinished
         let external = outer.path().join("shared.txt");
         fs::write(&external, "outside content").unwrap();
         std::os::unix::fs::symlink(&external, workspace.join("linked.txt")).unwrap();
-        let files = capture(&workspace, store.path(), "@linked.txt @../shared.txt").unwrap();
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].inline.as_deref(), Some("outside content"));
+        for tag in ["@linked.txt", "@../shared.txt"] {
+            let files = capture(&workspace, store.path(), tag).unwrap();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].inline.as_deref(), Some("outside content"));
+        }
     }
 }

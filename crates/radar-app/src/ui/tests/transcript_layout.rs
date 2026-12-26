@@ -180,16 +180,7 @@ async fn fitting_chat_expansions_keep_prose_mounted_with_real_viewport_feedback(
 
     let mut app = app();
     let mut session = Session::new(app.smoke_dir.clone().unwrap(), &app.catalog.settings);
-    session.entries.push(Entry::new(
-        EntryKind::User {
-            questionnaire: None,
-            skill_links: vec![],
-            skills: vec![],
-            tagged_files: vec![],
-            attachments: vec![],
-            sent_at: 1_750_000_123,
-            steering: false,
-        },
+    session.entries.push(user_entry(
         "Please examine these changes.\n\nKeep the first message visible.",
     ));
     session.entries.push(Entry::new(
@@ -221,7 +212,10 @@ async fn fitting_chat_expansions_keep_prose_mounted_with_real_viewport_feedback(
                 "",
             ));
         }
-        groups.push(session.entries[head].id.clone());
+        groups.push((
+            session.entries[head].id.clone(),
+            ActivityRole::Entry.at(head + 1),
+        ));
         prose.push(session.entries.len());
         session.entries.push(Entry::new(EntryKind::Reply { final_at: None },
             "Checks completed.\n\n- First result\n- Second result\nAll expected content remains visible."));
@@ -235,7 +229,8 @@ async fn fitting_chat_expansions_keep_prose_mounted_with_real_viewport_feedback(
     let mut cache = settle_chat(&mut app, Cache::new(), &mut renderer, tall).await;
     assert!(app.transcript.viewport > 0. && app.transcript.viewport < tall.height);
     let chrome = tall.height - app.transcript.viewport;
-    for (group, follow) in groups.iter().zip([false, true]) {
+    for ((group, tool), follow) in groups.iter().zip([false, true]) {
+        assert!(!app.transcript.order.contains(tool));
         app.auto_scroll = follow;
         let _ = app.update_inner(Message::ToggleGroup(group.clone()));
         cache = settle_chat(&mut app, cache, &mut renderer, tall).await;
@@ -251,6 +246,7 @@ async fn fitting_chat_expansions_keep_prose_mounted_with_real_viewport_feedback(
         );
         assert_eq!(app.transcript.offset, 0.);
         assert_eq!(app.transcript.visible(), 0..app.transcript.order.len());
+        assert!(app.transcript.order[app.transcript.visible()].contains(tool));
         for &index in &prose {
             assert!(
                 app.transcript.order[app.transcript.visible()]
@@ -481,29 +477,7 @@ async fn chat_measurements_prepare_newly_exposed_rows_without_a_scroll() {
 
 #[tokio::test]
 async fn popup_transitions_preserve_sidebar_and_chat_scroll() {
-    use iced::advanced::widget::{Id, Operation, operation::Scrollable};
     use iced_runtime::{UserInterface, user_interface::Cache};
-    #[derive(Default)]
-    struct Offsets(Vec<(String, f32)>);
-    impl Operation for Offsets {
-        fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
-            f(self);
-        }
-        fn scrollable(
-            &mut self,
-            id: Option<&Id>,
-            _: iced::Rectangle,
-            _: iced::Rectangle,
-            translation: iced::Vector,
-            _: &mut dyn Scrollable,
-        ) {
-            for name in ["sessions", "chat"] {
-                if id == Some(&Id::new(name)) {
-                    self.0.push((name.into(), translation.y));
-                }
-            }
-        }
-    }
     let mut app = app();
     let mut session = Session::new(app.smoke_dir.clone().unwrap(), &app.catalog.settings);
     for i in 0..64 {
@@ -533,7 +507,8 @@ async fn popup_transitions_preserve_sidebar_and_chat_scroll() {
     let mut renderer = header_renderer();
     let size = iced::Size::new(1280., 900.);
     let mut ui = UserInterface::build(app.view(), size, Cache::new(), &mut renderer);
-    for (name, y) in [("sessions", 370.), ("chat", 810.)] {
+    let positions = [("sessions", 370.), ("chat", 810.)];
+    for (name, y) in positions {
         ui.operate(
             &renderer,
             &mut iced::advanced::widget::operation::scrollable::scroll_to::<()>(
@@ -545,12 +520,11 @@ async fn popup_transitions_preserve_sidebar_and_chat_scroll() {
             ),
         );
     }
-    let mut before = Offsets::default();
+    let mut before = UiBounds::default();
     ui.operate(&renderer, &mut before);
-    assert_eq!(
-        before.0,
-        vec![("sessions".into(), 370.), ("chat".into(), 810.)]
-    );
+    for (name, y) in positions {
+        assert!((before.scroll_y(name) - y).abs() < 1.);
+    }
     let mut cache = ui.into_cache();
     for (message, expected_popups) in [
         (
@@ -587,12 +561,14 @@ async fn popup_transitions_preserve_sidebar_and_chat_scroll() {
             "{transition}",
         );
         let mut ui = UserInterface::build(app.view(), size, cache, &mut renderer);
-        let mut offsets = Offsets::default();
-        ui.operate(&renderer, &mut offsets);
-        assert_eq!(
-            offsets.0, before.0,
-            "scroll positions changed on {transition}"
-        );
+        let mut after = UiBounds::default();
+        ui.operate(&renderer, &mut after);
+        for (name, _) in positions {
+            assert!(
+                (before.scroll_y(name) - after.scroll_y(name)).abs() < 1.,
+                "{name} scroll changed on {transition}"
+            );
+        }
         cache = ui.into_cache();
     }
 }

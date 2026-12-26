@@ -150,7 +150,7 @@ impl WebSearch {
             if let Some(account) = &credentials.account_id {
                 request = request.header("chatgpt-account-id", account);
             }
-            let mut response = request.send().await.context("Could not complete the web request. Check your connection; remote work may have consumed subscription usage. The request was not automatically retried")?;
+            let response = request.send().await.context("Could not complete the web request. Check your connection; remote work may have consumed subscription usage. The request was not automatically retried")?;
             let status = response.status();
             if status.as_u16() == 401 && attempt == 0 {
                 credentials = self.auth.token(Some(&credentials.access_token)).await?;
@@ -161,56 +161,24 @@ impl WebSearch {
                 credentials.access_token.as_bytes(),
                 credentials.refresh_token.as_bytes(),
             ];
-            let mut tail = Vec::new();
-            let mut large: Option<output::OutputBuffer> = None;
-            let failure = loop {
-                match response.chunk().await {
-                    Ok(Some(chunk)) => {
-                        tail.extend_from_slice(&chunk);
-                        if large.is_some() || tail.len() > MAX_RESPONSE {
-                            let mut spool = large.take().unwrap_or_default();
-                            let mut to_spool = Vec::new();
-                            output::redact_prefix(&mut tail, &secrets, false, |part| {
-                                to_spool.extend_from_slice(part)
-                            });
-                            large = Some(if to_spool.is_empty() {
-                                spool
-                            } else {
-                                tokio::task::spawn_blocking(move || {
-                                    spool.append(&to_spool, 0);
-                                    spool
-                                })
-                                .await?
-                            });
-                        }
-                    }
-                    Ok(None) => break None,
-                    Err(error) => {
-                        break Some(format!(
-                            "Web response was interrupted: {error}. No automatic replay was made. Received bytes are preserved in the tool's transcript details."
-                        ));
-                    }
+            let tail = match output::receive_response(response, MAX_RESPONSE, &secrets).await? {
+                output::ResponseBody::Complete(bytes) => bytes,
+                output::ResponseBody::Interrupted(error, partial) => {
+                    return Err(Failure::response(
+                        format!("Web response was interrupted: {error}. No automatic replay was made. Received bytes are preserved in the tool's transcript details."),
+                        searched_at,
+                        &partial,
+                    ).into());
+                }
+                output::ResponseBody::Oversized(notice) => {
+                    return Err(Failure::response(
+                        format!("Web response ({status}) exceeds the supported size. Complete redacted response preserved in transcript details; do not repeat the request."),
+                        searched_at,
+                        notice.as_bytes(),
+                    ).into());
                 }
             };
-            if let Some(mut spool) = large {
-                let mut to_spool = Vec::new();
-                output::redact_prefix(&mut tail, &secrets, true, |part| {
-                    to_spool.extend_from_slice(part)
-                });
-                let notice = tokio::task::spawn_blocking(move || {
-                    if !to_spool.is_empty() {
-                        spool.append(&to_spool, 0);
-                    }
-                    spool.finish_diagnostic()
-                })
-                .await?;
-                return Err(Failure::response(failure.unwrap_or_else(|| format!(
-                    "Web response ({status}) exceeds the supported size. Complete redacted response preserved in transcript details; do not repeat the request.")),
-                    searched_at, notice.as_bytes()).into());
-            }
-            let failure = if let Some(error) = failure {
-                error
-            } else if !status.is_success() {
+            let failure = if !status.is_success() {
                 format!(
                     "Web request failed ({status}). Check ChatGPT sign-in and account access, or retry later for rate limits/service failures. No backend fallback or retry of uncertain work was used. Complete diagnostics are in the tool's transcript details."
                 )
@@ -226,10 +194,7 @@ impl WebSearch {
             } else {
                 "Invalid web response: expected output text and optional result metadata. No automatic replay was made. Complete diagnostics are in the tool's transcript details.".into()
             };
-            let mut redacted = Vec::new();
-            output::redact_prefix(&mut tail, &secrets, true, |part| {
-                redacted.extend_from_slice(part)
-            });
+            let redacted = output::redact(tail, &secrets);
             return Err(Failure::response(failure, searched_at, &redacted).into());
         }
         unreachable!("second authentication rejection returns an HTTP error")

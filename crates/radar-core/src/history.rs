@@ -172,6 +172,9 @@ mod tests {
         let prefix = h.clone();
         h.push(Item("dup", 2));
         assert!(h.starts_with(&prefix));
+        assert!(!prefix.starts_with(&h));
+        let divergent = History::from(vec![Item("dup", 1), Item("dup", 3)]);
+        assert!(!h.starts_with(&divergent));
         assert_eq!(h.index_of("dup"), Some(1));
         h.truncate(1);
         assert_eq!(h.index_of("dup"), Some(0));

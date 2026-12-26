@@ -117,29 +117,8 @@ async fn sidebar_favorites_scroll_without_moving_header_controls() {
 
 #[tokio::test]
 async fn sidebar_follows_top_but_preserves_browsing_anchor() {
-    use iced::advanced::widget::{Id, Operation, operation::Scrollable};
     use iced::futures::StreamExt;
     use iced_runtime::{UserInterface, user_interface::Cache};
-
-    #[derive(Default)]
-    struct Offset(Option<f32>);
-    impl Operation for Offset {
-        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
-            visit(self);
-        }
-        fn scrollable(
-            &mut self,
-            id: Option<&Id>,
-            _: iced::Rectangle,
-            _: iced::Rectangle,
-            translation: iced::Vector,
-            _: &mut dyn Scrollable,
-        ) {
-            if id == Some(&Id::new("sessions")) {
-                self.0 = Some(translation.y);
-            }
-        }
-    }
 
     async fn sync_scroll(app: &mut App, task: Task<Message>, cache: Cache) -> (Cache, f32) {
         let task = Task::batch(std::iter::once(task).chain(app.tasks.drain(..)));
@@ -157,9 +136,9 @@ async fn sidebar_follows_top_but_preserves_browsing_anchor() {
                 }
             }
         }
-        let mut offset = Offset::default();
-        ui.operate(&renderer, &mut offset);
-        (ui.into_cache(), offset.0.expect("sessions scrollable"))
+        let mut bounds = UiBounds::default();
+        ui.operate(&renderer, &mut bounds);
+        (ui.into_cache(), bounds.scroll_y("sessions"))
     }
 
     let mut app = app();
@@ -335,44 +314,14 @@ async fn sidebar_search_focuses_filters_and_clears_on_close() {
     assert!(app.search.is_empty());
     assert_eq!(app.sidebar_list.offset, 0.);
     assert!(app.sidebar_follow_top);
-    assert_eq!(
-        app.sidebar_rows
-            .iter()
-            .filter(|r| matches!(r, SidebarRow::Session(..)))
-            .count(),
-        2
-    );
+    assert_eq!(visible_titles(&app), ["Control", "Zulu notes"]);
     dispatch(&mut app, Message::ToggleSearch).await;
     dispatch(&mut app, Message::Search("BETA".into())).await;
-    assert_eq!(
-        app.sidebar_rows
-            .iter()
-            .filter(|r| matches!(r, SidebarRow::Session(..)))
-            .count(),
-        1
-    );
-    dispatch(
-        &mut app,
-        Message::Event(iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: keyboard::Key::Named(keyboard::key::Named::Escape),
-            modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
-            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Escape),
-            location: keyboard::Location::Standard,
-            modifiers: keyboard::Modifiers::empty(),
-            text: None,
-            repeat: false,
-        })),
-    )
-    .await;
+    assert_eq!(visible_titles(&app), ["Control"]);
+    dispatch(&mut app, escape(false)).await;
     assert!(!app.search_active);
     assert!(app.search.is_empty());
-    assert_eq!(
-        app.sidebar_rows
-            .iter()
-            .filter(|r| matches!(r, SidebarRow::Session(..)))
-            .count(),
-        2
-    );
+    assert_eq!(visible_titles(&app), ["Control", "Zulu notes"]);
 }
 
 async fn assert_activity_clock(app: &App, expected: bool) {

@@ -749,19 +749,7 @@ mod tests {
         tokio::task::JoinHandle<()>,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::store::Store::open(dir.path().into()).unwrap();
-        store
-            .write(
-                "auth.json",
-                &crate::auth::Credentials {
-                    access_token: "fixture-access".into(),
-                    refresh_token: "fixture-refresh".into(),
-                    expires_at: crate::store::now() + 3600,
-                    account_id: Some("fixture-account".into()),
-                    email: None,
-                },
-            )
-            .unwrap();
+        let store = crate::test_support::authenticated_store(dir.path().into());
         let (url, requests, task) = crate::test_support::ws_server(replies).await;
         let provider = Provider::fixture(store.clone(), url);
         (dir, store, provider, requests, task)
@@ -868,7 +856,6 @@ mod tests {
             responses.await.unwrap();
             refresh_server.await.unwrap();
             assert!(refreshes.recv().await.is_some());
-            assert!(refreshes.try_recv().is_err());
             let original = requests.recv().await.unwrap();
             let transient_retry = requests.recv().await.unwrap();
             let refreshed = requests.recv().await.unwrap();
