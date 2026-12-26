@@ -146,9 +146,12 @@ absolute. Non-regular files (including FIFOs) are rejected without blocking.
 There is no `detail` argument: Radar uses the Codex unified image budget (original
 transport detail, at most 6000 pixels per dimension and 10,000 32-pixel patches).
 EXIF orientation is applied during preparation. The source file is never modified.
-Model images are prepared as PNG; animated GIF model input is a **static first
-frame**, explicitly reported to the agent, not an inspection of the animation.
-On replay, Radar can rebuild a missing prepared PNG from the saved original.
+Radar strips metadata from ordinary JPEGs without recompressing them. Images
+that need resizing or orientation correction, JPEGs that can't be safely
+stripped, and other formats are sent as PNG. Animated GIF model input is a
+**static first frame**, explicitly reported to the agent, not an inspection of
+the animation.
+On replay, Radar can rebuild a missing prepared image from the saved original.
 If both are missing, the model receives a notice asking for reattachment
 instead of the image. The rest of the conversation can still be sent.
 
@@ -407,7 +410,7 @@ Public OpenAI Codex source, Apache-2.0, checked at commit
 Repository: <https://github.com/openai/codex>. Radar independently implements the
 contracts in Rust/QuickJS, not Codex/V8 or its extension/attachment machinery.
 Image preparation shares its budget and validation approach, not byte-identical
-encoding. Metadata is not retained in prepared PNGs; originals remain unchanged.
+encoding. Prepared images omit source metadata; originals remain unchanged.
 
 API references: [generate](https://developers.openai.com/api/reference/resources/images/methods/generate)
 and [edit](https://developers.openai.com/api/reference/resources/images/methods/edit).

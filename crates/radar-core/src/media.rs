@@ -153,16 +153,19 @@ impl MediaStore {
         Ok(path)
     }
     pub fn image(&self, bytes: &[u8]) -> Result<Media> {
-        let (decoded, format, (width, height)) = prepare_image(bytes)?;
+        let (decoded, format, dimensions) = prepare_image(bytes)?;
         let path = self.save(bytes, extension(format))?;
-        let prepared = self.save(&encode_png(&decoded)?, "png")?;
+        let prepared = {
+            let (encoded, suffix) = encode_prepared(bytes, &decoded, dimensions)?;
+            self.save(&encoded, suffix)?
+        };
         let thumbnail = self.save(&encode_png(&decoded.thumbnail(320, 220))?, "png")?;
         Ok(Media {
             path,
             mime: format.to_mime_type().into(),
             bytes: bytes.len(),
-            width,
-            height,
+            width: dimensions.0,
+            height: dimensions.1,
             prepared: Some(prepared),
             thumbnail: Some(thumbnail),
         })
@@ -344,6 +347,60 @@ fn prepare_image(bytes: &[u8]) -> Result<(image::DynamicImage, ImageFormat, (u32
     Ok((decoded, format, (width, height)))
 }
 
+fn encode_prepared(
+    source: &[u8],
+    decoded: &image::DynamicImage,
+    dimensions: (u32, u32),
+) -> Result<(Vec<u8>, &'static str)> {
+    if (decoded.width(), decoded.height()) == dimensions
+        && let Some(jpeg) = jpeg_without_metadata(source)
+    {
+        return Ok((jpeg, "prepared.jpg"));
+    }
+    Ok((encode_png(decoded)?, "png"))
+}
+
+fn jpeg_without_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
+    use image::metadata::Orientation;
+
+    let mut rest = bytes.strip_prefix(b"\xff\xd8")?;
+    let mut jpeg = Vec::with_capacity(bytes.len());
+    jpeg.extend_from_slice(b"\xff\xd8");
+    while let [0xff, marker, data @ ..] = rest {
+        if *marker == 0xd9 {
+            jpeg.extend_from_slice(&rest[..2]);
+            return Some(jpeg);
+        }
+        let len = usize::from(u16::from_be_bytes(*data.first_chunk()?));
+        let payload = data.get(2..len)?;
+        let mut end = 2 + len;
+        match marker {
+            0xe1 if payload
+                .strip_prefix(b"Exif\0\0")
+                .and_then(Orientation::from_exif_chunk)
+                .is_some_and(|o| o != Orientation::NoTransforms) =>
+            {
+                return None;
+            }
+            0xee if payload.starts_with(b"Adobe") => return None,
+            0xe0..=0xef | 0xfe => {
+                rest = &rest[end..];
+                continue;
+            }
+            0xda => {
+                let scan = &rest[end..];
+                end += memchr::memchr_iter(0xff, scan)
+                    .find(|&i| !matches!(scan.get(i + 1), Some(0 | 0xd0..=0xd7)))?;
+            }
+            0xc0..=0xc2 | 0xc4 | 0xdb | 0xdd => {}
+            _ => return None,
+        }
+        jpeg.extend_from_slice(&rest[..end]);
+        rest = &rest[end..];
+    }
+    None
+}
+
 fn encode_png(image: &image::DynamicImage) -> Result<Vec<u8>> {
     let mut png = Cursor::new(Vec::new());
     image.write_to(&mut png, ImageFormat::Png)?;
@@ -374,14 +431,15 @@ fn project_image(prepared: &Path, original: &Path) -> Result<Value> {
                 }
                 Err(error) => return Err(error),
             };
-            let (decoded, _, _) = prepare_image(&source)?;
-            encode_png(&decoded)?
+            let (decoded, _, dimensions) = prepare_image(&source)?;
+            encode_prepared(&source, &decoded, dimensions)?.0
         }
         Err(error) => return Err(error),
     };
+    let mime = image::guess_format(&bytes)?.to_mime_type();
     Ok(json!({
         "type": "input_image",
-        "image_url": format!("data:image/png;base64,{}", STANDARD.encode(bytes)),
+        "image_url": format!("data:{mime};base64,{}", STANDARD.encode(bytes)),
         "detail": "original"
     }))
 }
@@ -630,6 +688,68 @@ pub(crate) mod tests {
         assert_eq!(image_dimensions(&oriented).unwrap(), (5, 11));
         let (decoded, _) = decode_image(&oriented).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (5, 11));
+        let (_, prepared) = projected_jpeg(&oriented);
+        assert_eq!(decode_image(&prepared).unwrap().0, decoded);
+    }
+
+    fn projected_jpeg(source: &[u8]) -> (String, Vec<u8>) {
+        let dir = tempfile::tempdir().unwrap();
+        let media = MediaStore::new(dir.path().into()).image(source).unwrap();
+        assert_eq!(fs::read(&media.path).unwrap(), source);
+        let mut wire = json!({"type":"radar_media","media":media});
+        let mut replay = wire.clone();
+        project(&mut wire, false).unwrap();
+        fs::remove_file(media.prepared.unwrap()).unwrap();
+        project(&mut replay, false).unwrap();
+        assert_eq!(replay, wire);
+        parse_data_url(wire["image_url"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn jpeg_projection_preserves_pixels_without_metadata_or_trailing_data() {
+        let rgb = image::RgbImage::from_fn(29, 17, |x, y| {
+            image::Rgb([(x * 7) as u8, (y * 13) as u8, (x * y) as u8])
+        });
+        let mut jpeg = Cursor::new(Vec::new());
+        rgb.write_to(&mut jpeg, ImageFormat::Jpeg).unwrap();
+        let jpeg = jpeg.into_inner();
+        let scan = jpeg.windows(2).position(|m| m == b"\xff\xda").unwrap();
+        let mut source = jpeg[..2].to_vec();
+        source.extend_from_slice(b"\xff\xe1\x00\x10Exif\0\0private!");
+        source.extend_from_slice(b"\xff\xed\x00\x0aprivate!");
+        source.extend_from_slice(&jpeg[2..jpeg.len() - 2]);
+        source.extend_from_slice(b"\xff\xfe\x00\x0aprivate!\xff\xd9private!");
+
+        let (mime, prepared) = projected_jpeg(&source);
+        assert_eq!(mime, "image/jpeg");
+        assert!(!prepared.windows(8).any(|s| s == b"private!"));
+        assert!(prepared.ends_with(&jpeg[scan..]));
+        assert_eq!(
+            decode_image(&prepared).unwrap(),
+            decode_image(&jpeg).unwrap()
+        );
+        assert_eq!(projected_jpeg(&prepared).1, prepared);
+    }
+
+    #[test]
+    fn incomplete_jpeg_segments_cannot_be_passed_through() {
+        for bytes in [
+            b"\xff\xd8\xff\xe1\x00\x01\xff\xd9".as_slice(),
+            b"\xff\xd8\xff\xe1\x00\x10short",
+            b"\xff\xd8\xff\xda\x00\x02data\xff\x00",
+        ] {
+            assert!(jpeg_without_metadata(bytes).is_none());
+        }
+    }
+
+    #[test]
+    fn jpeg_projection_respects_the_dimension_budget() {
+        let mut jpeg = Cursor::new(Vec::new());
+        image::GrayImage::new(6100, 3)
+            .write_to(&mut jpeg, ImageFormat::Jpeg)
+            .unwrap();
+        let (_, prepared) = projected_jpeg(jpeg.get_ref());
+        assert!(image_dimensions(&prepared).unwrap().0 < 6100);
     }
 
     #[test]
