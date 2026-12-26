@@ -352,6 +352,10 @@ Failed cleanup after a committed deletion is reported without recreating the ses
 Click a thumbnail to view the image at natural size, scaled down if needed
 to fit the window. Hover for the path, resolution and byte size. Use Play/Pause
 for GIFs; click the image or backdrop, or press Escape, to close.
+The viewer and file preview cache small animations. For larger GIFs they
+decode frames on demand from the compressed image when that saves memory.
+Pausing stops playback work, and looping doesn't reread the file. The same
+frame-count and decoded-size limits apply.
 
 Backend limits can differ from Radar's [attachment limits](#attach-files-to-chat).
 For the current implementation, see [media preparation](../crates/radar-core/src/media.rs)

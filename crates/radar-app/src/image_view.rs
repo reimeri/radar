@@ -11,7 +11,7 @@ use iced::{
 };
 use radar_core::{
     chat_attachment::ChatAttachment,
-    media::{Frame, Media},
+    media::{self, Media},
     recording::Recording,
 };
 use std::{
@@ -45,14 +45,25 @@ pub struct Viewer {
 }
 pub(crate) static DECODERS: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
-fn handles(frames: Vec<Frame>) -> Arc<[gif::Frame]> {
-    frames
-        .into_iter()
-        .map(|f| gif::Frame {
-            handle: image::Handle::from_rgba(f.width, f.height, f.rgba),
-            delay: f.delay,
-        })
-        .collect()
+fn handle(rgba: ::image::RgbaImage) -> image::Handle {
+    image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
+}
+
+pub(crate) fn fitted_handle(image: ::image::DynamicImage, side: u32) -> image::Handle {
+    let image = if image.width().max(image.height()) > side {
+        image.thumbnail(side, side)
+    } else {
+        image
+    };
+    handle(image.into_rgba8())
+}
+
+fn raster(bytes: Arc<Vec<u8>>, cancel: &AtomicBool) -> anyhow::Result<gif::Frames> {
+    if ::image::guess_format(&bytes).ok() == Some(::image::ImageFormat::Gif) {
+        return gif::Frames::decode(bytes, cancel, None);
+    }
+    let (image, _) = media::decode_image(&bytes)?;
+    Ok(gif::Frames::still(handle(image.into_rgba8())))
 }
 const ZOOM_DURATION: Duration = Duration::from_millis(250);
 const GIF_CONTROLS_HEIGHT: f32 = 40.;
@@ -251,14 +262,10 @@ impl Viewer {
                             return None;
                         }
                         Some((|| {
-                            let mut frames =
-                                radar_core::media::frames(&input).map_err(|e| format!("{e:#}"))?;
-                            let frame = frames.remove(0);
-                            Ok(image::Handle::from_rgba(
-                                frame.width,
-                                frame.height,
-                                frame.rgba,
-                            ))
+                            let bytes = media::read(&input).map_err(|e| format!("{e:#}"))?;
+                            let (image, _) =
+                                media::decode_image(&bytes).map_err(|e| format!("{e:#}"))?;
+                            Ok(handle(image.into_rgba8()))
                         })())
                     })
                     .await
@@ -423,58 +430,42 @@ impl Viewer {
         hover(base, remove)
     }
     pub fn open(&mut self, path: PathBuf) -> Task<Message> {
-        self.open_source(move |cancel| radar_core::media::frames_cancellable(&path, cancel))
+        self.open_source(move |cancel| raster(Arc::new(media::read(&path)?), cancel))
     }
     pub fn open_bytes(&mut self, bytes: Arc<Vec<u8>>) -> Task<Message> {
         self.open_source(move |cancel| {
             if !crate::svg::looks_like_xml(&bytes) {
-                return radar_core::media::frames_from_bytes(&bytes, cancel);
-            }
-            if cancel.load(Ordering::Relaxed) {
-                anyhow::bail!("Image decoding cancelled");
+                return raster(bytes, cancel);
             }
             let tree = crate::svg::parse(&bytes)?;
             let image = crate::svg::render(&tree, crate::svg::VIEWER_BOUNDS, 1.)?;
-            Ok(vec![Frame {
-                width: image.width(),
-                height: image.height(),
-                rgba: image.into_raw(),
-                delay: Duration::ZERO,
-            }])
+            Ok(gif::Frames::still(handle(image)))
         })
     }
     fn open_source(
         &mut self,
-        decode: impl FnOnce(&AtomicBool) -> anyhow::Result<Vec<Frame>> + Send + 'static,
+        decode: impl FnOnce(&AtomicBool) -> anyhow::Result<gif::Frames> + Send + 'static,
     ) -> Task<Message> {
         self.close();
         self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
         self.cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel.clone();
-        let upload_cancel = cancel.clone();
-        Task::future(async move {
+        let open = Task::future(async move {
             let permit = DECODERS.clone().acquire_owned().await.expect("decoder semaphore");
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                decode(&cancel).map(handles).map_err(|e| format!("{e:#}"))
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Image decoding cancelled".into());
+                }
+                decode(&cancel).map(Arc::new).map_err(|e| format!("{e:#}"))
             })
             .await
             .map_err(|e| e.to_string())?
         })
-        .then(move |result| {
-            if upload_cancel.load(Ordering::Relaxed) {
-                return Task::none();
-            }
-            match result {
-                Ok(frames) => gif::Ready::first(frames).map(move |result| {
-                    Message::Frame(generation, result.map_err(|error| {
-                        format!("Could not prepare image for display: {error}. Close and reopen the image to retry.")
-                    }))
-                }),
-                Err(error) => Task::done(Message::Frame(generation, Err(error))),
-            }
-        })
+        .and_then(|frames| gif::Ready::first(frames).map_err(|error| {
+            format!("Could not prepare image for display: {error}. Close and reopen the image to retry.")
+        }));
+        self.play(open)
     }
 
     fn play(&mut self, frame: Task<Result<gif::Ready, String>>) -> Task<Message> {
@@ -600,15 +591,18 @@ impl Viewer {
                     }
                     return self.play(next);
                 }
+                self.playback = None;
                 self.picture = Some(frame);
             }
             Message::Toggle if !self.cancel.load(Ordering::Relaxed) => {
-                if self.playback.take().is_some() {
-                    self.generation = self.generation.wrapping_add(1);
-                } else if let Some(frame) = &self.picture
+                if let Some(frame) = &self.picture
                     && frame.animated()
                 {
-                    return self.play(frame.resume());
+                    if self.playback.take().is_some() {
+                        self.generation = self.generation.wrapping_add(1);
+                    } else {
+                        return self.play(frame.resume());
+                    }
                 }
             }
             _ => {}
@@ -819,7 +813,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gpu_upload_failure_is_actionable_and_late_success_cannot_reopen_viewer() {
+    async fn closing_aborts_the_initial_upload_and_upload_failure_is_actionable() {
         use iced::{advanced::image::Renderer as _, futures::StreamExt};
         for close_before_ready in [false, true] {
             let mut viewer = Viewer::default();
@@ -841,19 +835,17 @@ mod tests {
             if close_before_ready {
                 viewer.close();
                 sender.send(renderer.load_image(&handle)).unwrap();
+                assert!(stream.next().await.is_none());
+                assert!(viewer.picture.is_none());
+                assert!(viewer.error.is_none());
             } else {
                 sender
                     .send(Err(iced_runtime::image::Error::OutOfMemory))
                     .unwrap();
-            }
-            let Some(iced_runtime::Action::Output(message)) = stream.next().await else {
-                panic!("allocation completion")
-            };
-            let _ = viewer.update(message);
-            if close_before_ready {
-                assert!(viewer.picture.is_none());
-                assert!(viewer.error.is_none());
-            } else {
+                let Some(iced_runtime::Action::Output(message)) = stream.next().await else {
+                    panic!("allocation completion")
+                };
+                let _ = viewer.update(message);
                 let error = viewer.error.as_ref().unwrap();
                 assert!(!error.is_empty());
             }
@@ -943,17 +935,22 @@ mod tests {
             (400, 1600, false),
             (400, 1600, true),
         ] {
-            let frames = (0..if animated { 2 } else { 1 })
-                .map(|_| Frame {
-                    width,
-                    height,
-                    rgba: vec![255; (width * height * 4) as usize],
-                    delay: Duration::from_millis(100),
-                })
-                .collect();
+            let count = if animated { 2 } else { 1 };
+            let frames = gif::Frames::cached(
+                vec![Duration::from_millis(100); count],
+                (0..count)
+                    .map(|_| {
+                        image::Handle::from_rgba(
+                            width,
+                            height,
+                            vec![255; (width * height * 4) as usize],
+                        )
+                    })
+                    .collect(),
+            );
             let viewer = Viewer {
                 picture: Some(
-                    upload(&renderer, gif::Ready::first(handles(frames)))
+                    upload(&renderer, gif::Ready::first(Arc::new(frames)))
                         .await
                         .unwrap(),
                 ),

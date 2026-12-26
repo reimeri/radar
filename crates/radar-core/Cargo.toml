@@ -29,6 +29,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net",
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4", "serde"] }
 
+gif = "0.14"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 ignore = "0.4"
 indexmap = "2"

@@ -3387,6 +3387,7 @@ dependencies = [
  "chrono",
  "filedescriptor",
  "futures-util",
+ "gif 0.14.2",
  "hound",
  "ignore",
  "im",

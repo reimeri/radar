@@ -512,111 +512,78 @@ pub fn recent(history: impl DoubleEndedIterator<Item = Value>, count: usize) -> 
     )
 }
 
-#[derive(Debug)]
-pub struct Frame {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-    pub delay: std::time::Duration,
-}
-pub fn frames(path: &Path) -> Result<Vec<Frame>> {
-    frames_cancellable(path, &std::sync::atomic::AtomicBool::new(false))
-}
-pub fn frames_cancellable(
-    path: &Path,
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<Vec<Frame>> {
-    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-        bail!("Image decoding cancelled");
-    }
-    frames_from_bytes(&read(path)?, cancel)
-}
-pub fn frames_from_bytes(
-    bytes: &[u8],
-    cancel: &std::sync::atomic::AtomicBool,
-) -> Result<Vec<Frame>> {
-    use image::AnimationDecoder;
-    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-        bail!("Image decoding cancelled");
-    }
-    if bytes.len() <= MAX_BYTES && image::guess_format(bytes).ok() == Some(ImageFormat::Gif) {
-        let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(MAX_ANIMATION_BYTES as u64);
-        decoder.set_limits(limits)?;
-        let (w, h) = decoder.dimensions();
-        if w == 0 || h == 0 {
-            bail!("Image dimensions must be nonzero");
-        }
-        if u64::from(w) * u64::from(h) > MAX_PIXELS {
-            bail!("Image exceeds {MAX_PIXELS} decoded pixels; resize it first");
-        }
-        let mut frames = Vec::new();
-        let mut allocated = 0;
-        for frame in decoder.into_frames() {
-            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                bail!("Image decoding cancelled");
-            }
-            let frame = frame?;
-            let (n, d) = frame.delay().numer_denom_ms();
-            let delay =
-                std::time::Duration::from_secs_f64((f64::from(n) / f64::from(d) / 1000.).max(0.02));
-            let rgba = frame.into_buffer();
-            allocated += rgba.len();
-            if allocated > MAX_ANIMATION_BYTES || frames.len() >= MAX_ANIMATION_FRAMES {
-                bail!(
-                    "Animation exceeds {MAX_ANIMATION_FRAMES} frames or 256 MiB decoded memory; use a smaller animation"
-                );
-            }
-            frames.push(Frame {
-                width: rgba.width(),
-                height: rgba.height(),
-                rgba: rgba.into_raw(),
-                delay,
-            });
-        }
-        if frames.is_empty() {
-            bail!("GIF contains no frames");
-        }
-        return Ok(frames);
-    }
-    let (first, _) = decode_image(bytes)?;
-    let rgba = first.to_rgba8();
-    Ok(vec![Frame {
-        width: rgba.width(),
-        height: rgba.height(),
-        rgba: rgba.into_raw(),
-        delay: std::time::Duration::ZERO,
-    }])
+pub struct GifInfo {
+    pub delays: Vec<std::time::Duration>,
+    pub frame_bytes: usize,
+    pub longest_side: u32,
 }
 
-fn validate_gif_first_frame(bytes: &[u8]) -> Result<image::DynamicImage> {
+fn gif_frame_bytes(width: u32, height: u32) -> Result<usize> {
+    anyhow::ensure!(width > 0 && height > 0, "Image dimensions must be nonzero");
+    let pixels = u64::from(width) * u64::from(height);
+    anyhow::ensure!(
+        pixels <= MAX_PIXELS,
+        "Image exceeds {MAX_PIXELS} decoded pixels; resize it first"
+    );
+    Ok(pixels as usize * 4)
+}
+
+fn check_animation(count: usize, frame_bytes: usize) -> Result<()> {
+    anyhow::ensure!(
+        count <= MAX_ANIMATION_FRAMES && count * frame_bytes <= MAX_ANIMATION_BYTES,
+        "Animation exceeds {MAX_ANIMATION_FRAMES} frames or 256 MiB decoded memory; use a smaller animation"
+    );
+    Ok(())
+}
+
+pub fn gif_info(bytes: &[u8], cancel: &std::sync::atomic::AtomicBool) -> Result<GifInfo> {
+    anyhow::ensure!(bytes.len() <= MAX_BYTES, "Image exceeds {MAX_BYTES} bytes");
+    let mut options = gif::DecodeOptions::new();
+    options.skip_frame_decoding(true);
+    let mut reader = options.read_info(bytes)?;
+    let frame_bytes = gif_frame_bytes(reader.width().into(), reader.height().into())?;
+    let mut delays = Vec::new();
+    while let Some(frame) = reader.next_frame_info()? {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            bail!("Image decoding cancelled");
+        }
+        check_animation(delays.len() + 1, frame_bytes)?;
+        delays.push(std::time::Duration::from_millis(
+            u64::from(frame.delay.max(2)) * 10,
+        ));
+    }
+    anyhow::ensure!(!delays.is_empty(), "GIF contains no frames");
+    Ok(GifInfo {
+        delays,
+        frame_bytes,
+        longest_side: reader.width().max(reader.height()).into(),
+    })
+}
+
+pub fn gif_frames(bytes: &[u8]) -> Result<impl Iterator<Item = Result<image::RgbaImage>> + '_> {
     use image::AnimationDecoder;
     let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_ANIMATION_BYTES as u64);
     decoder.set_limits(limits)?;
     let (w, h) = decoder.dimensions();
-    if w == 0 || h == 0 {
-        bail!("Image dimensions must be nonzero");
+    let frame_bytes = gif_frame_bytes(w, h)?;
+    Ok(decoder
+        .into_frames()
+        .enumerate()
+        .map(move |(index, frame)| {
+            check_animation(index + 1, frame_bytes)?;
+            Ok(frame?.into_buffer())
+        }))
+}
+
+fn validate_gif_first_frame(bytes: &[u8]) -> Result<image::DynamicImage> {
+    let mut frames = gif_frames(bytes)?;
+    let first = frames.next().context("GIF contains no frames")??;
+    for frame in frames {
+        frame?;
     }
-    if u64::from(w) * u64::from(h) > MAX_PIXELS {
-        bail!("Image exceeds {MAX_PIXELS} decoded pixels; resize it first");
-    }
-    let mut total = 0usize;
-    let mut first = None;
-    for (index, frame) in decoder.into_frames().enumerate() {
-        let frame = frame?;
-        let buffer = frame.into_buffer();
-        total += buffer.len();
-        if index >= MAX_ANIMATION_FRAMES || total > MAX_ANIMATION_BYTES {
-            bail!("Animation exceeds {MAX_ANIMATION_FRAMES} frames or 256 MiB decoded memory");
-        }
-        if first.is_none() {
-            first = Some(image::DynamicImage::ImageRgba8(buffer));
-        }
-    }
-    first.context("GIF contains no frames")
+    Ok(image::DynamicImage::ImageRgba8(first))
 }
 
 #[cfg(test)]
@@ -885,14 +852,33 @@ pub(crate) mod tests {
     }
     #[test]
     fn gif_frames_retain_timing_and_cancellation() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.gif");
-        fs::write(&path, gif()).unwrap();
-        let frames = frames(&path).unwrap();
+        let bytes = gif();
+        let info = gif_info(&bytes, &Default::default()).unwrap();
+        assert_eq!(info.delays, [70, 230].map(std::time::Duration::from_millis));
+        assert_eq!(info.frame_bytes, 7 * 3 * 4);
+        let frames = gif_frames(&bytes)
+            .unwrap()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
         assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0].delay, std::time::Duration::from_millis(70));
-        assert_eq!(frames[1].delay, std::time::Duration::from_millis(230));
-        assert_ne!(frames[0].rgba, frames[1].rgba);
-        assert!(frames_cancellable(&path, &std::sync::atomic::AtomicBool::new(true)).is_err());
+        assert_ne!(frames[0], frames[1]);
+        assert!(gif_info(&bytes, &std::sync::atomic::AtomicBool::new(true)).is_err());
+    }
+
+    #[test]
+    fn gif_budget_counts_full_canvases_even_for_tiny_frame_updates() {
+        let side = MAX_PIXELS.isqrt() as u16;
+        let frame_bytes = usize::from(side).pow(2) * 4;
+        let count = MAX_ANIMATION_BYTES / frame_bytes;
+        let frame = gif::Frame::from_indexed_pixels(1, 1, [0], None);
+        let animation = |frames| {
+            let mut gif = gif::Encoder::new(Vec::new(), side, side, &[0, 0, 0]).unwrap();
+            for _ in 0..frames {
+                gif.write_frame(&frame).unwrap();
+            }
+            gif.into_inner().unwrap()
+        };
+        assert!(gif_info(&animation(count), &Default::default()).is_ok());
+        assert!(gif_info(&animation(count + 1), &Default::default()).is_err());
     }
 }

@@ -1,4 +1,4 @@
-use crate::gif;
+use crate::{gif, image_view::fitted_handle};
 use anyhow::{Context, Result, bail};
 use iced::{Size, widget::image::Handle};
 use radar_core::media;
@@ -68,7 +68,7 @@ pub enum Content {
         pages: u32,
     },
     Picture(Handle),
-    Animation(Arc<[gif::Frame]>),
+    Animation(Arc<gif::Frames>),
     Audio {
         duration: f32,
     },
@@ -169,7 +169,7 @@ pub async fn load(path: PathBuf, name: Option<OsString>) -> Result<File, Failure
                 let content = if vector {
                     svg_document(reader, bytes)?
                 } else {
-                    raster_preview(&image_bytes(reader, bytes)?, &cancel)?
+                    raster_preview(image_bytes(reader, bytes)?, &cancel)?
                 };
                 Ok(File { bytes, content })
             })
@@ -187,28 +187,12 @@ impl Drop for CancelDecode {
     }
 }
 
-fn raster_preview(data: &[u8], cancel: &AtomicBool) -> Result<Content> {
-    if image::guess_format(data).ok() != Some(image::ImageFormat::Gif) {
-        return Ok(Content::Picture(raster_image(data, IMAGE_SIDE)?));
+fn raster_preview(data: Vec<u8>, cancel: &AtomicBool) -> Result<Content> {
+    if image::guess_format(&data).ok() != Some(image::ImageFormat::Gif) {
+        return Ok(Content::Picture(raster_image(&data, IMAGE_SIDE)?));
     }
-    let decoded = media::frames_from_bytes(data, cancel)?;
-    let mut frames = Vec::with_capacity(decoded.len());
-    for frame in decoded {
-        if cancel.load(Ordering::Relaxed) {
-            bail!("Image decoding cancelled");
-        }
-        let pixels = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba)
-            .expect("decoded RGBA frame");
-        frames.push(gif::Frame {
-            delay: frame.delay,
-            handle: fitted_handle(pixels.into(), IMAGE_SIDE),
-        });
-    }
-    Ok(if frames.len() == 1 {
-        Content::Picture(frames.pop().unwrap().handle)
-    } else {
-        Content::Animation(frames.into())
-    })
+    let frames = gif::Frames::decode(Arc::new(data), cancel, Some(IMAGE_SIDE))?;
+    Ok(Content::Animation(Arc::new(frames)))
 }
 
 fn raster_signature(data: &[u8]) -> bool {
@@ -270,16 +254,6 @@ pub async fn thumbnail(path: PathBuf) -> Result<Handle> {
 fn raster_image(data: &[u8], side: u32) -> Result<Handle> {
     let (image, _) = media::decode_image(data)?;
     Ok(fitted_handle(image, side))
-}
-
-fn fitted_handle(image: image::DynamicImage, side: u32) -> Handle {
-    let image = if image.width().max(image.height()) > side {
-        image.thumbnail(side, side)
-    } else {
-        image
-    }
-    .into_rgba8();
-    Handle::from_rgba(image.width(), image.height(), image.into_raw())
 }
 
 pub(super) async fn is_snapshot(path: &Path, root: &Path) -> bool {
