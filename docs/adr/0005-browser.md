@@ -31,6 +31,11 @@ already dispatched. Browser ownership does not restrict local shell access.
   even if collecting its result fails. That's why Radar opens a private
   output file before dispatch: the size isn't known yet and rerunning the
   script to recover lost output could repeat an action.
+- The evaluation decoder checks escaped UTF-16 surrogate pairs before
+  parsing inspector JSON. The JSON parser also rejects lone surrogates, but
+  constructing its diagnostic for a long malformed string can cost more
+  than decoding a valid result. The fast check only needs the surrogate
+  ranges and escape boundaries; the parser still validates JSON syntax.
 - CEF callbacks can release their buffers on return and tab closure can be
   synchronous. The [host](../../browser/host.cc) copies callback data before
   handing it to workers. Shutdown needs to allow cookie flushing; unexpected

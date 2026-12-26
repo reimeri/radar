@@ -16,73 +16,37 @@ public:
           "Could not open private result file; expression was not run");
     }
   }
-  static int hex_val(char c) {
-    if (c >= '0' && c <= '9')
-      return c - '0';
-    if (c >= 'a' && c <= 'f')
-      return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F')
-      return c - 'A' + 10;
-    return -1;
-  }
-  static bool parse_u4(const std::string &s, size_t pos, uint16_t &out) {
-    if (pos + 4 > s.size())
+  static bool unpaired_surrogate(std::string_view bytes) {
+    auto pos = bytes.find("\\u");
+    if (pos == std::string_view::npos)
       return false;
-    uint16_t v = 0;
-    for (size_t k = 0; k < 4; ++k) {
-      int h = hex_val(s[pos + k]);
-      if (h < 0)
-        return false;
-      v = uint16_t((v << 4) | h);
-    }
-    out = v;
-    return true;
-  }
-  static bool has_unpaired_surrogate(const std::string &bytes) {
-    if (bytes.find("\\u") == std::string::npos)
-      return false;
-    bool in_string = false;
-    for (size_t i = 0; i < bytes.size();) {
-      char c = bytes[i];
-      if (!in_string) {
-        if (c == '"')
-          in_string = true;
-        ++i;
-      } else if (c == '\\') {
-        uint16_t u = 0;
-        if (i + 6 <= bytes.size() && bytes[i + 1] == 'u' &&
-            parse_u4(bytes, i + 2, u)) {
-          if (u >= 0xD800 && u <= 0xDBFF) {
-            uint16_t lo = 0;
-            if (i + 12 <= bytes.size() && bytes[i + 6] == '\\' &&
-                bytes[i + 7] == 'u' && parse_u4(bytes, i + 8, lo) &&
-                lo >= 0xDC00 && lo <= 0xDFFF) {
-              i += 12;
-            } else {
-              return true;
-            }
-          } else if (u >= 0xDC00 && u <= 0xDFFF) {
-            return true;
-          } else {
-            i += 6;
-          }
-        } else {
-          i += (i + 2 <= bytes.size()) ? 2 : 1;
-        }
-      } else {
-        if (c == '"')
-          in_string = false;
-        ++i;
+    while (pos > 0 && bytes[pos - 1] == '\\')
+      --pos;
+    bool need_low = false;
+    while (pos + 6 <= bytes.size()) {
+      if (bytes[pos] != '\\' || bytes[pos + 1] != 'u') {
+        if (need_low)
+          return true;
+        pos += bytes[pos] == '\\' ? 2 : 1;
+        continue;
       }
+      bool d_block = bytes[pos + 2] == 'D' || bytes[pos + 2] == 'd';
+      char c = bytes[pos + 3];
+      bool low = d_block && ((c >= 'c' && c <= 'f') || (c >= 'C' && c <= 'F'));
+      if (low != need_low)
+        return true;
+      need_low = d_block && (c == '8' || c == '9' || c == 'a' || c == 'b' ||
+                             c == 'A' || c == 'B');
+      pos += 6;
     }
-    return false;
+    return need_low;
   }
   Step receive(bool success, const std::string &bytes) {
     try {
       if (bytes.size() > budget - received || ++steps > 16384)
         return error("Result exceeds the evaluation traversal budget; return a smaller projection");
       received += bytes.size();
-      if (has_unpaired_surrogate(bytes))
+      if (unpaired_surrogate(bytes))
         return error("Not JSON data: string contains unpaired UTF-16 surrogate");
       Json reply = Json::parse(bytes);
       if (!success)

@@ -109,31 +109,25 @@ struct Output {
     stopped: bool,
     readers: usize,
 }
-impl Output {
-    fn complete(&self) -> bool {
-        self.exit.is_some() && self.readers == 0
-    }
-}
+type SharedOutput = Arc<(Mutex<Output>, tokio::sync::Notify)>;
 enum Read<'a> {
     Start(&'a CancellationToken),
     Poll,
     AfterWrite,
 }
 struct Process {
-    output: Arc<(Mutex<Output>, tokio::sync::Notify)>,
+    output: SharedOutput,
     stdin: Option<tokio::sync::Mutex<Weak<Async<FileDescriptor>>>>,
     runtime: tokio::runtime::Handle,
     pid: u32,
 }
 impl Process {
     fn is_running(&self) -> bool {
-        !self.output.0.lock().expect("output lock").complete()
+        self.output.0.lock().expect("output lock").exit.is_none()
     }
     async fn wait_for_exit(&self) {
         loop {
             let notified = self.output.1.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
             if !self.is_running() {
                 return;
             }
@@ -142,7 +136,7 @@ impl Process {
     }
     fn stop(&self) -> bool {
         let mut state = self.output.0.lock().expect("output lock");
-        if state.stopped || state.complete() {
+        if state.stopped || state.exit.is_some() {
             return false;
         }
         state.stopped = true;
@@ -183,7 +177,7 @@ impl Process {
                 "Wait stopped. Use write_stdin with session_id {id} to collect remaining output."
             );
         }
-        let complete = output.complete();
+        let complete = output.exit.is_some();
         let buffered = output.buffer.byte_len();
         let body = output
             .buffer
@@ -219,7 +213,6 @@ impl Process {
         })
     }
 }
-type SharedOutput = Arc<(Mutex<Output>, tokio::sync::Notify)>;
 async fn append(output: &SharedOutput, bytes: &[u8]) {
     {
         let mut state = output.0.lock().expect("output lock");
@@ -253,8 +246,6 @@ async fn finish_reader(output: &SharedOutput, error: Option<std::io::Error>) {
 async fn wait_for_readers(output: &SharedOutput) {
     loop {
         let notified = output.1.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
         if output.0.lock().expect("output lock").readers == 0 {
             return;
         }

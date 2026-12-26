@@ -116,12 +116,11 @@ impl App {
         let next = self
             .current_session
             .as_ref()
-            .filter(|_| self.right_panel == Some(RightPanel::Browser))
-            .map(|s| (s.id.clone(), s.project.clone()));
-        if self.browser.mounted.as_deref() == next.as_ref().map(|x| x.0.as_str()) {
+            .filter(|_| self.right_panel == Some(RightPanel::Browser));
+        if self.browser.mounted.as_ref() == next.map(|session| &session.id) {
             return;
         }
-        let Some(h) = self.harness.clone() else {
+        let Some(h) = &self.harness else {
             return;
         };
         if let Some(id) = &self.browser.mounted {
@@ -137,18 +136,18 @@ impl App {
                 ..State::default()
             },
         );
+        if let Some(session) = next {
+            self.browser.mounted = Some(session.id.clone());
+            if let Err(e) = h.browser.show(&session.id, &session.project) {
+                self.error = Some(format!("Could not open browser: {e:#}"));
+            }
+        }
         if let Some(closing) = self.closing_panel_mut()
             && closing.panel == RightPanel::Browser
         {
             closing.browser = Some(Box::new(previous));
         }
-        if let Some((id, path)) = next {
-            self.browser.mounted = Some(id.clone());
-            if let Err(e) = h.browser.show(&id, &path) {
-                self.error = Some(format!("Could not open browser: {e:#}"));
-            }
-            self.refresh_browser();
-        }
+        self.refresh_browser();
     }
     pub(super) fn page_context_active(&self, context: &PageContext) -> bool {
         self.browser.page_focused()
@@ -265,16 +264,13 @@ impl App {
                     return Task::none();
                 }
             },
-            Action::Size(ref owner, size) if owner == &id => {
-                self.browser.size = size;
-                let (w, h) = self.browser.dip();
-                Cmd::Size {
-                    width: w,
-                    height: h,
-                    scale: self.browser.scale,
+            Action::Size(..) | Action::Scale(_) => {
+                if let Action::Size(owner, size) = a {
+                    if owner != id {
+                        return Task::none();
+                    }
+                    self.browser.size = size;
                 }
-            }
-            Action::Scale(_) => {
                 let (w, h) = self.browser.dip();
                 Cmd::Size {
                     width: w,

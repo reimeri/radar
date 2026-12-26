@@ -27,6 +27,10 @@ the latter could charge the user twice.
 - A process can exit while descendants still hold its pipes. Waiting for EOF
   before returning a command ID can block the caller. Reaping the group
   leader too early can also make the group ID unsafe to signal.
+  Both pipe and PTY paths publish exit only after all readers finish.
+  Shell and cell waiters create a notification before reading state. Their
+  producers use Tokio's `notify_waiters`, which reaches already-created
+  futures even before they are polled; `notify_one` is not interchangeable.
 - Reading new output consumes it. If Stop interrupts delivery after a shell
   read but before JavaScript can observe it, a notification preserves that
   result. After delivery, repeating the notification would duplicate it.

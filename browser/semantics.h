@@ -29,7 +29,6 @@ class Semantics final : public CefDevToolsMessageObserver {
   int serial = 0;
   uint64_t document = 0;
   int isolated_world = 0;
-  uint64_t world_epoch = 0;
   static constexpr const char *stale = "Stale element reference; inspect again";
 
   void call(Ticket t, const char *method, Json params,
@@ -343,10 +342,7 @@ class Semantics final : public CefDevToolsMessageObserver {
     const auto &j = requests.at(t).args;
     bool inspect = j.at("op") == "inspect";
     if (doc != document) {
-      if (inspect)
-        finish(t, {{"error", stale}});
-      else
-        requests.at(t).poll = true;
+      requests.at(t).poll = true;
       return;
     }
     calls.emplace(id, Call{t, {}, doc});
@@ -371,10 +367,7 @@ class Semantics final : public CefDevToolsMessageObserver {
               if (!out.error.empty()) {
                 self->finish(t, {{"error", out.error}});
               } else if (doc != self->document) {
-                if (inspect)
-                  self->finish(t, {{"error", stale}});
-                else
-                  self->requests.at(t).poll = true;
+                self->requests.at(t).poll = true;
               } else if (inspect) {
                 self->refs = std::move(out.fresh);
                 self->finish(t, {{"nodes", std::move(out.nodes)}});
@@ -503,17 +496,14 @@ class Semantics final : public CefDevToolsMessageObserver {
       resolve_in_world(t, backend, isolated_world);
       return;
     }
-    uint64_t epoch = world_epoch;
     call(t, "Page.getFrameTree", Json::object(),
-         [this, t, backend, epoch](const Json &page) {
+         [this, t, backend](const Json &page) {
            call(t, "Page.createIsolatedWorld",
                 {{"frameId", page.at("frameTree").at("frame").at("id")},
                  {"worldName", "Radar browser controls"}},
-                [this, t, backend, epoch](const Json &world) {
-                  int world_id = world.at("executionContextId").get<int>();
-                  if (epoch == world_epoch)
-                    isolated_world = world_id;
-                  resolve_in_world(t, backend, world_id);
+                [this, t, backend](const Json &world) {
+                  isolated_world = world.at("executionContextId").get<int>();
+                  resolve_in_world(t, backend, isolated_world);
                 });
          });
   }
@@ -574,19 +564,9 @@ public:
         evaluation_response(t, id, success, p, size);
         return;
       }
-      if (!success && requests.at(t).args.at("op") == "wait") {
-        requests.at(t).poll = true;
-        return;
-      }
       if (!success) {
-        if (requests.at(t).args.at("op") == "fill" ||
-            requests.at(t).args.at("op") == "activate")
-          isolated_world = 0;
-        throw std::runtime_error(requests.at(t).args.at("op") == "fill" ||
-                                         requests.at(t).args.at("op") ==
-                                             "activate"
-                                     ? stale
-                                     : "Accessibility tree unavailable");
+        isolated_world = 0;
+        throw std::runtime_error(stale);
       }
       next(Json::parse(p, p + size));
     } catch (const std::exception &e) {
@@ -599,7 +579,6 @@ public:
   }
   void new_document() {
     isolated_world = 0;
-    ++world_epoch;
     navigation();
     std::vector<Ticket> pending;
     for (auto &[t, r] : requests)
@@ -618,7 +597,6 @@ public:
   void close() {
     clear("Tab closed");
     isolated_world = 0;
-    ++world_epoch;
     observer = nullptr;
     browser = nullptr;
   }
@@ -626,7 +604,6 @@ public:
   void OnDevToolsAgentDetached(B) override {
     attached = false;
     isolated_world = 0;
-    ++world_epoch;
     calls.clear();
     clear("Browser renderer disconnected");
   }

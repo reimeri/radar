@@ -459,6 +459,13 @@ async fn native_browser_main_world_evaluation() -> Result<()> {
     );
     let v = act(
         &tab,
+        eval(r"({'\ud83d\ude80':'\\uD800',text:'\uD83C\uDF0D'})"),
+    )
+    .await?
+    .0;
+    assert_eq!(v["value"], json!({"🚀":r"\uD800", "text":"🌍"}));
+    let v = act(
+        &tab,
         eval("(()=>{JSON.stringify=()=>'{broken}';return {fraction:1.4000000000000001, negZero:-0}})()"),
     )
     .await?
@@ -486,6 +493,9 @@ async fn native_browser_main_world_evaluation() -> Result<()> {
         "[,undefined]",
         "({get answer(){return undefined}})",
         "new Number(42)",
+        r"'prefix\uD800'",
+        r"'\udc00'",
+        r"'\ud800\u0041'",
         "({'\\uD800':'first','\\uD801':'second'})",
     ] {
         assert!(act(&tab, eval(expression)).await.is_err(), "{expression}");

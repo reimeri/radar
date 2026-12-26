@@ -138,10 +138,10 @@ impl Session {
         Point {
             history: PointHistory::Live((boundary.entries, boundary.input)),
             context: ContextState {
-                effort_baseline: self.effort_baseline.clone(),
+                effort_baseline: boundary.effort_baseline,
                 unanswered_submissions: boundary.unanswered_submissions,
-                account: self.context_account.clone(),
-                reported_drops: self.reported_drops.clone(),
+                account: boundary.context_account,
+                reported_drops: boundary.reported_drops,
                 input_tokens: self.usage.input,
                 output_tokens: self.usage.output,
                 input_len: Some(input_len),

@@ -320,18 +320,18 @@ impl Harness {
             let threshold = (settings.context_limit(&snapshot.model)
                 * u64::from(settings.compact_percent))
             .div_ceil(100);
+            let compact = || {
+                self.compact_context(
+                    conversation,
+                    &snapshot,
+                    &instructions,
+                    reset.as_ref(),
+                    cancel,
+                )
+            };
             if can_compact && snapshot.usage.last_response_tokens() >= threshold {
                 conversation.update(|state| state.progress(ConversationStatus::CompactingContext));
-                compacted_size = Some(
-                    self.compact_context(
-                        conversation,
-                        &snapshot,
-                        &instructions,
-                        reset.as_ref(),
-                        cancel,
-                    )
-                    .await?,
-                );
+                compacted_size = Some(compact().await?);
                 continue;
             }
             conversation.update(|state| state.progress(ConversationStatus::Thinking));
@@ -378,16 +378,7 @@ impl Harness {
                         }
                         return Err(error);
                     }
-                    compacted_size = Some(
-                        self.compact_context(
-                            conversation,
-                            &snapshot,
-                            &instructions,
-                            reset.as_ref(),
-                            cancel,
-                        )
-                        .await?,
-                    );
+                    compacted_size = Some(compact().await?);
                     continue;
                 }
                 Err(error) => return Err(error),

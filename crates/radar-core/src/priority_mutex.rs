@@ -52,7 +52,7 @@ impl<T> PriorityMutex<T> {
         {
             let mut queue = self.queue.lock().expect("priority queue lock");
             assert!(!queue.poisoned, "priority mutex poisoned");
-            if !queue.locked && queue.foreground.is_empty() && queue.background.is_empty() {
+            if !queue.locked {
                 queue.locked = true;
             } else {
                 let ticket = queue.next_ticket;
@@ -68,13 +68,8 @@ impl<T> PriorityMutex<T> {
                 queue.granted = None;
             }
         }
-        let Ok(guard) = self.value.lock() else {
-            self.queue.lock().expect("priority queue lock").poison();
-            self.changed.notify_all();
-            panic!("priority mutex poisoned");
-        };
         PriorityGuard {
-            guard: Some(guard),
+            guard: Some(self.value.lock().expect("priority mutex poisoned")),
             mutex: self,
         }
     }
@@ -171,10 +166,7 @@ mod tests {
 
         let spawn = |priority: Priority, label: &'static str| {
             let mutex = Arc::clone(&mutex);
-            thread::spawn(move || {
-                let mut g = mutex.lock(priority);
-                g.push(label);
-            })
+            thread::spawn(move || mutex.lock(priority).push(label))
         };
 
         let bg1 = spawn(Priority::Background, "bg1");

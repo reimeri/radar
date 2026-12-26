@@ -872,6 +872,7 @@ impl Harness {
         }
         crate::send_trace::phase("prepare submission");
         self.check_workspace(&session.project)?;
+        let naming_message = session.needs_title().then(|| message.clone());
         message.tagged_files = crate::file_tags::capture(
             &session.project,
             &self
@@ -884,7 +885,6 @@ impl Harness {
         )?;
         (message.skills, message.skill_links) =
             crate::skills::capture(&session.project, self.home.as_deref(), &message.text)?;
-        let naming_message = session.needs_title().then(|| message.clone());
         session.checkpoint();
         session.accept_submission(submission.to_owned(), message, false);
         self.store.commit_new_session(&session)?;

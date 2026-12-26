@@ -374,21 +374,16 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Surface<'_> {
         } else {
             (0, 0)
         };
-        if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
+        let unfocused = matches!(event, Event::Window(iced::window::Event::Unfocused));
+        if self.disabled || unfocused {
             if state.buttons != 0 {
                 let _ = self.service.user(self.id, Cmd::CaptureLost);
                 state.buttons = 0;
             }
             state.suppressed_keys.clear();
-            self.unfocus();
-            return;
-        }
-        if self.disabled {
-            if state.buttons != 0 {
-                let _ = self.service.user(self.id, Cmd::CaptureLost);
-                state.buttons = 0;
+            if unfocused {
+                self.unfocus();
             }
-            state.suppressed_keys.clear();
             return;
         }
         match event {
@@ -443,7 +438,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Surface<'_> {
                         button: flag,
                         x,
                         y,
-                        count: state.click_count.max(1),
+                        count: state.click_count,
                         mods: modifiers(state.mods) | state.buttons,
                     },
                 );

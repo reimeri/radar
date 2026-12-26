@@ -96,6 +96,21 @@ pub enum Event {
         text: String,
     },
 }
+impl Event {
+    fn tool_started(id: &str, parent: &str, name: &str, input: &str) -> Self {
+        Self::Tool(ToolEvent {
+            id: id.into(),
+            parent: parent.into(),
+            name: name.into(),
+            input: input.into(),
+            output: None,
+            cancelled: false,
+            failed: false,
+            media: vec![],
+            web: None,
+        })
+    }
+}
 pub type Delegation =
     Arc<dyn Fn(&str, &str, &str, &CancellationToken) -> Result<String> + Send + Sync>;
 pub type Observer = Arc<dyn Fn(Event) -> Result<()> + Send + Sync>;
@@ -386,8 +401,6 @@ impl CodeMode {
             let mut interrupted = false;
             loop {
                 let notified = cell.state.1.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
                 {
                     let state = cell.state.0.lock().expect("cell state");
                     if state.done || (!interrupted && state.yielded) {
@@ -641,7 +654,7 @@ fn run_cell(
                 let mut state=media_state.0.lock().expect("cell state");
                 if !state.output.is_empty() {let buffer=std::mem::take(&mut state.output);state.parts.push(BufferedPart::Text(buffer));}
                 let note=crate::image_tools::animation_notice(&media);
-                state.parts.push(BufferedPart::Media(media.clone()));
+                state.parts.push(BufferedPart::Media(media));
                 if !note.is_empty() {state.output.append(note.as_bytes(),OUTPUT_LIMIT);}
                 media_state.1.notify_waiters();
                 Ok(())
@@ -764,17 +777,7 @@ fn run_cell(
                             let runtime = shell.runtime().clone();
                             runtime.spawn(async move {
                                 let _permit = permit;
-                                let start_event = Event::Tool(ToolEvent {
-                                    cancelled: false,
-                                    id: request.clone(),
-                                    parent: parent.clone(),
-                                    name: name.clone(),
-                                    input: args.clone(),
-                                    output: None,
-                                    failed: false,
-                                    media: vec![],
-                                    web: None,
-                                });
+                                let start_event = Event::tool_started(&request, &parent, &name, &args);
                                 let start_observer = observer.clone();
                                 let started = tokio::task::spawn_blocking(move || start_observer(start_event))
                                     .await
@@ -802,8 +805,8 @@ fn run_cell(
                                                             &mut value,
                                                         );
                                                     }
-                                                    display = Some(value.to_string());
                                                     if let Some(png) = png {
+                                                        display = Some(value.to_string());
                                                         let media_tools = images
                                                             .as_ref()
                                                             .expect("browser media")
@@ -821,7 +824,7 @@ fn run_cell(
                                                         .and_then(|r| r)
                                                         {
                                                             Ok((media, url)) => {
-                                                                value["image_url"] = json!(url);
+                                                                value["image_url"] = Value::String(url);
                                                                 attachments.push(media);
                                                                 Ok(value.to_string())
                                                             }
@@ -912,17 +915,7 @@ fn run_cell(
                         thread::Builder::new()
                             .spawn(move || {
                                 let _permit = permit;
-                                let started = observer(Event::Tool(ToolEvent {
-                                    cancelled: false,
-                                    id: request.clone(),
-                                    parent: parent.clone(),
-                                    name: name.clone(),
-                                    input: args.clone(),
-                                    output: None,
-                                    failed: false,
-                                    media: vec![],
-                                    web: None,
-                                }));
+                                let started = observer(Event::tool_started(&request, &parent, &name, &args));
                                 let mut display = None;
                                 let mut command_failed = false;
                                 let result = started.and_then(|()| {

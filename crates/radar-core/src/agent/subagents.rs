@@ -147,7 +147,11 @@ struct Wait {
     timeout_ms: Option<u64>,
 }
 fn wait_output(mut runs: Vec<Value>) -> Result<String> {
-    let full = serde_json::to_string(&json!({"runs":runs}))?;
+    #[derive(Serialize)]
+    struct Results<'a> {
+        runs: &'a [Value],
+    }
+    let full = serde_json::to_string(&Results { runs: &runs })?;
     let budget = crate::output::character_budget(crate::output::DEFAULT_OUTPUT_TOKENS);
     if full.chars().count() <= budget {
         return Ok(full);
@@ -474,10 +478,7 @@ impl Harness {
         let (_library, family) = self.admit(parent);
         let coordinator = family.lock().expect("family lifecycle");
         let key = RunKey::Request(request);
-        if let Some(run) = self.resident_subagent(parent, key) {
-            return Ok(run);
-        }
-        if let Some(run) = RunInfo::stored(&self.store, parent, key)? {
+        if let Some(run) = self.subagent_run(parent, key)? {
             return Ok(run);
         }
         if cancel.is_cancelled() || coordinator.parent_stopped {

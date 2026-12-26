@@ -59,16 +59,6 @@ pub(super) fn initialize(db: &Connection, at: DateTime<Utc>) -> Result<()> {
         UPDATE activity_turn SET outcome='interrupted' WHERE outcome='running';
         UPDATE activity_tool SET outcome='interrupted' WHERE outcome='running';",
     )?;
-    if tx.table_exists(None, "response_activity")? {
-        tx.execute_batch(
-            "INSERT INTO activity_response
-                (completed,model,fast,compaction,input,output,cached,seconds,latency)
-             SELECT completed*1000,model,fast,0,input,output,cached,
-                    stream_seconds+COALESCE(latency_seconds,0),latency_seconds
-             FROM response_activity;
-             DROP TABLE response_activity;",
-        )?;
-    }
     prune(&tx, at)?;
     tx.commit()?;
     Ok(())

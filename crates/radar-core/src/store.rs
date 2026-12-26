@@ -311,18 +311,34 @@ impl UserMessage {
         self.text.trim().is_empty() && self.attachments.is_empty()
     }
     pub fn content(&self) -> Value {
-        if self.attachments.is_empty() && self.tagged_files.is_empty() && self.skills.is_empty() {
-            return serde_json::json!(self.text);
+        Self::build_content(
+            self.text.as_str(),
+            &self.attachments,
+            &self.tagged_files,
+            &self.skills,
+        )
+    }
+    fn build_content(
+        text: impl Into<String>,
+        attachments: &[crate::chat_attachment::ChatAttachment],
+        tagged_files: &[crate::file_tags::Attachment],
+        skills: &[String],
+    ) -> Value {
+        let text = text.into();
+        if attachments.is_empty() && tagged_files.is_empty() && skills.is_empty() {
+            return Value::String(text);
         }
         let mut parts = Vec::new();
-        if !self.text.is_empty() {
-            parts.push(serde_json::json!({"type":"input_text","text":self.text}));
+        if !text.is_empty() {
+            let mut part = serde_json::json!({"type":"input_text"});
+            part["text"] = Value::String(text);
+            parts.push(part);
         }
-        Self::append_attachments(&mut parts, &self.attachments);
-        for skill in &self.skills {
+        Self::append_attachments(&mut parts, attachments);
+        for skill in skills {
             parts.push(serde_json::json!({"type":"radar_skill", "text":skill}));
         }
-        for file in &self.tagged_files {
+        for file in tagged_files {
             if file.image.is_some() {
                 parts.push(serde_json::json!({"type":"input_text", "text":format!("Attached workspace image {} ({} bytes)", file.name, file.bytes)}));
             }
@@ -331,7 +347,7 @@ impl UserMessage {
                 recording.append(&mut parts, &file.snapshot, file.bytes);
             }
         }
-        serde_json::json!(parts)
+        Value::Array(parts)
     }
     pub(crate) fn append_attachments(
         parts: &mut Vec<Value>,
@@ -450,16 +466,16 @@ impl Entry {
         };
         let content = match questionnaire {
             Some(reply) => reply.content(&self.text, attachments),
-            None => UserMessage {
-                text: crate::skills::expand(&self.text, skill_links),
-                attachments: attachments.clone(),
-                tagged_files: tagged_files.clone(),
-                skills: skills.clone(),
-                skill_links: vec![],
-            }
-            .content(),
+            None => UserMessage::build_content(
+                crate::skills::expand(&self.text, skill_links),
+                attachments,
+                tagged_files,
+                skills,
+            ),
         };
-        serde_json::json!({"type":"message","role":"user","content":content})
+        let mut input = serde_json::json!({"type":"message","role":"user"});
+        input["content"] = content;
+        input
     }
     pub fn new(kind: EntryKind, text: impl Into<String>) -> Self {
         Self {
@@ -848,15 +864,18 @@ impl Session {
             }
         }
         for submission in self.pending_submissions.drain(..) {
-            let entry = self
+            let index = self
                 .entries
-                .by_id_mut(&submission)
+                .index_of(&submission)
                 .expect("accepted submission");
-            let EntryKind::User { steering, .. } = &mut entry.kind else {
-                unreachable!("submissions are user entries");
-            };
-            *steering = false;
+            let entry = &self.entries[index];
             self.input.push(entry.user_input());
+            if matches!(entry.kind, EntryKind::User { steering: true, .. }) {
+                let EntryKind::User { steering, .. } = &mut self.entries[index].kind else {
+                    unreachable!("steering submission")
+                };
+                *steering = false;
+            }
             self.unanswered_submissions.push(submission);
         }
     }
@@ -1725,23 +1744,10 @@ mod tests {
             let copy = tempfile::tempdir().unwrap();
             let path = copy.path().join("sessions.sqlite3");
             fs::copy(root.path().join("sessions.sqlite3"), &path).unwrap();
-            let conn =
-                Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-            let has_table: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions')",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            has_table
-                && conn
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
-                        [id],
-                        |row| row.get::<_, bool>(0),
-                    )
-                    .unwrap()
+            Store::open(copy.path().into())
+                .unwrap()
+                .contains_session(id)
+                .unwrap()
         };
 
         let autocheckpoint: i64 = store

@@ -159,30 +159,26 @@ impl Harness {
                         conversation.save_async().await?;
                     }
                 }
-                while active.is_none() {
-                    let item = conversation.session()
-                        .in_progress_response
-                        .as_ref()
-                        .expect("active response")
-                        .items
-                        .get(&next_index)
-                        .cloned();
-                    let Some(call) = item else { break };
-                    let index = next_index;
-                    next_index += 1;
-                    if is_tool_call(&call) {
-                        active = Some(Box::pin(execute_call(
-                            conversation.clone(),
-                            index,
-                            call,
-                            work_cancel.clone(),
-                        )));
+                if active.is_none() {
+                    let session = conversation.session();
+                    let progress = session.in_progress_response.as_ref().expect("active response");
+                    while let Some(item) = progress.items.get(&next_index) {
+                        let index = next_index;
+                        next_index += 1;
+                        if is_tool_call(item) {
+                            active = Some(Box::pin(execute_call(
+                                conversation.clone(),
+                                index,
+                                item.clone(),
+                                work_cancel.clone(),
+                            )));
+                            break;
+                        }
                     }
                 }
                 if response
                     .as_ref()
                     .is_some_and(|(response, _)| next_index == response.output.len())
-                    && received.is_empty()
                     && active.is_none()
                 {
                     return Ok(response.take().expect("completed response"));
@@ -225,7 +221,7 @@ impl Harness {
                 conversation.edit(|session| -> Result<()> {
                     let progress = session
                         .in_progress_response
-                        .as_ref()
+                        .as_mut()
                         .expect("active response");
                     let completed_ids: HashSet<_> = progress
                         .items
@@ -246,14 +242,6 @@ impl Harness {
                         })
                         .map(|e| e.id.clone())
                         .collect();
-                    let pending: Vec<_> = progress
-                        .items
-                        .iter()
-                        .filter(|(index, item)| {
-                            is_tool_call(item) && !progress.results.contains_key(index)
-                        })
-                        .map(|(i, item)| (*i, item.clone()))
-                        .collect();
                     for id in partial {
                         let entry = session.entries.by_id_mut(&id).expect("partial entry");
                         entry.kind = EntryKind::Notice;
@@ -261,7 +249,10 @@ impl Harness {
                             .text
                             .insert_str(0, "Interrupted partial output (not sent on retry):\n");
                     }
-                    for (index, item) in pending {
+                    for (&index, item) in &progress.items {
+                        if !is_tool_call(item) || progress.results.contains_key(&index) {
+                            continue;
+                        }
                         let id = item["call_id"].as_str().expect("validated call");
                         if session.entries.by_id(id).is_some() {
                             bail!(
@@ -273,7 +264,7 @@ impl Harness {
                         } else {
                             "function_call_output"
                         };
-                        session.in_progress_response.as_mut().expect("active response").results.insert(index,
+                        progress.results.insert(index,
                             json!({"type":kind, "call_id":id, "output":"Not executed: the response was interrupted before this call was dispatched."}));
                     }
                     Ok(())

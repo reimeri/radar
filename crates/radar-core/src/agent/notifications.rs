@@ -155,8 +155,9 @@ mod tests {
         assert!(h.take_notifications().is_empty());
         h.evict_inactive().unwrap();
         assert!(h.get(&id).is_none());
-        assert!(store.load_session(&id).unwrap().unchecked_completion);
-        assert_eq!(store.load_session(&id).unwrap().updated, completed_at);
+        let saved = store.load_session(&id).unwrap();
+        assert!(saved.unchecked_completion);
+        assert_eq!(saved.updated, completed_at);
         let restarted = Harness::new(store.clone(), store.load().unwrap().1).unwrap();
         assert!(restarted.summaries()[0].unchecked_completion);
         assert!(restarted.load(&id).unwrap().snapshot().unchecked_completion);
@@ -188,28 +189,21 @@ mod tests {
 
     #[test]
     fn a_terminal_alert_never_replaces_a_pending_question() {
-        let notifications = Notifications::default();
-        let session = Session::new(std::env::temp_dir(), &Settings::default());
-        notifications.publish(&session, Kind::Question("q".into()));
-        notifications.publish(&session, Kind::Failed);
-        notifications.publish(&session, Kind::Finished);
-        let state = notifications.0.lock().unwrap();
-        assert_eq!(
-            state.pending.len(),
-            2,
-            "one question and the latest terminal alert"
-        );
-        assert!(
-            state
-                .pending
-                .iter()
-                .all(|e| state.current[&session.id].is_current(e))
-        );
-        drop(state);
-        notifications.clear_terminal(&session.id);
-        let state = notifications.0.lock().unwrap();
-        assert!(state.current[&session.id].question.is_some());
-        assert!(state.current[&session.id].terminal.is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let h = Harness::new(Store::open(dir.path().into()).unwrap(), vec![]).unwrap();
+        let session = Session::new(dir.path().into(), &Settings::default());
+        let question = Kind::Question("q".into());
+        h.notifications.publish(&session, question.clone());
+        h.notifications.publish(&session, Kind::Failed);
+        h.notifications.publish(&session, Kind::Finished);
+        let events = h.take_notifications();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().any(|e| e.kind == Kind::Finished));
+        assert!(events.iter().any(|e| e.kind == question));
+        h.notifications.clear_terminal(&session.id);
+        for event in events {
+            assert_eq!(h.notification_is_current(&event), event.kind == question);
+        }
     }
 
     #[test]

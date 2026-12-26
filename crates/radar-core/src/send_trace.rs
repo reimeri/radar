@@ -37,19 +37,17 @@ pub fn run<T, E>(queued: Option<Instant>, submit: impl FnOnce() -> Result<T, E>)
         ACTIVE.set(prev);
     });
     let result = submit();
-    let times = ACTIVE.take();
+    let mut times = ACTIVE.take().expect("active send trace");
     drop(restore);
-    if let Some(mut times) = times {
-        let now = Instant::now();
-        times.finish_phase(now);
-        let status = if result.is_ok() { "ok" } else { "error" };
-        let _ = writeln!(
-            io::stderr().lock(),
-            "radar send ({status}, total {:?}): {:?}",
-            now - start,
-            times.elapsed
-        );
-    }
+    let now = Instant::now();
+    times.finish_phase(now);
+    let status = if result.is_ok() { "ok" } else { "error" };
+    let _ = writeln!(
+        io::stderr().lock(),
+        "radar send ({status}, total {:?}): {:?}",
+        now - start,
+        times.elapsed
+    );
     result
 }
 

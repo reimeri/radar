@@ -58,6 +58,14 @@ pub struct Status {
     pub user_control: bool,
 }
 impl Status {
+    fn reset_page(&mut self) {
+        *self = Self {
+            isolated: self.isolated,
+            user_control: self.user_control,
+            ..Self::default()
+        };
+    }
+
     pub fn has_context(&self, menu: &PageContext) -> bool {
         self.context
             .as_deref()
@@ -474,9 +482,7 @@ impl Browser {
                     continue;
                 }
                 wire.clear();
-                if serde_json::to_writer(&mut wire, &job.msg).is_err() {
-                    continue;
-                }
+                serde_json::to_writer(&mut wire, &job.msg).expect("JSON value to byte vector");
                 wire.push(b'\n');
                 if input.write_all(&wire).is_err() {
                     break;
@@ -662,11 +668,7 @@ impl Browser {
         if let Some(t) = s.tabs.get_mut(id)
             && let Some(f) = t.surface.take()
         {
-            t.status = Status {
-                isolated: t.status.isolated,
-                user_control: t.status.user_control,
-                ..Default::default()
-            };
+            t.status.reset_page();
             let _ = f.file.as_file().write_all_at(&t.epoch.to_ne_bytes(), 12);
             let _ = s.send(json!({"tab":f.id,"op":"close"}));
         }
@@ -707,11 +709,7 @@ impl Browser {
                 {
                     lease_error = Some(error);
                 }
-                t.status = Status {
-                    user_control: t.status.user_control,
-                    isolated: t.status.isolated,
-                    ..Default::default()
-                };
+                t.status.reset_page();
             }
             s.pending.clear();
             let Some(host) = &mut s.host else {
@@ -1249,8 +1247,7 @@ impl AgentTab {
                 Err(_) => Outcome::LocalErr(anyhow!("Browser timed out; check the page before retrying")),
             }
         };
-        let lease_valid = || {
-            let s = self.browser.state.lock().unwrap();
+        let lease_valid = |s: &State| {
             s.tabs.get(&self.id).is_some_and(|t| {
                 t.epoch == epoch
                     && !t.status.user_control
@@ -1265,19 +1262,11 @@ impl AgentTab {
                 return Err(error);
             }
             Outcome::Host(host_result) => {
-                let valid = {
-                    let mut s = self.browser.state.lock().unwrap();
-                    s.pending.remove(&id);
-                    if host_result.is_err() {
-                        let _ = s.send(json!({"op":"cancel","tab":key,"ticket":id}));
-                    }
-                    s.tabs.get(&self.id).is_some_and(|t| {
-                        t.epoch == epoch
-                            && !t.status.user_control
-                            && t.surface.as_ref().is_some_and(|f| f.id == key)
-                    })
-                };
-                ensure!(valid, "Browser control was revoked");
+                let s = self.browser.state.lock().unwrap();
+                if host_result.is_err() {
+                    let _ = s.send(json!({"op":"cancel","tab":key,"ticket":id}));
+                }
+                ensure!(lease_valid(&s), "Browser control was revoked");
                 host_result
             }
         };
@@ -1354,7 +1343,7 @@ impl AgentTab {
         } else {
             (host_result.map(|value| (value, None)), None)
         };
-        if !lease_valid() {
+        if !lease_valid(&self.browser.state.lock().unwrap()) {
             if let Some(path) = kept_file {
                 let _ = fs::remove_file(path);
             }

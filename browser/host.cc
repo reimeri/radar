@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 #include <png.h>
 #include <set>
+#include <string_view>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <thread>
@@ -127,8 +128,6 @@ public:
     base_ready = false;
     force_full_repaint = true;
     popup_pixels.clear();
-    popup_w = 0;
-    popup_h = 0;
     w = width;
     h = height;
     scale = density;
@@ -155,7 +154,6 @@ public:
       throw std::runtime_error("Cannot open browser surface");
     if (posix_fallocate(shm_fd, 0, 64) != 0) {
       close(shm_fd);
-      shm_fd = -1;
       throw std::runtime_error("Not enough /tmp space for browser surface");
     }
     allocated = 64;
@@ -163,16 +161,12 @@ public:
                          shm_fd, 0);
     if (mem == MAP_FAILED) {
       close(shm_fd);
-      shm_fd = -1;
-      mem = nullptr;
       throw std::runtime_error("Cannot map browser surface");
     }
   }
   ~Tab() override {
-    if (mem)
-      munmap(mem, capacity);
-    if (shm_fd >= 0)
-      close(shm_fd);
+    munmap(mem, capacity);
+    close(shm_fd);
   }
   CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
@@ -233,11 +227,8 @@ public:
     if (popup_open && (popup.x != r.x || popup.y != r.y ||
                        popup.width != r.width || popup.height != r.height)) {
       force_full_repaint = true;
-      if (popup.width != r.width || popup.height != r.height) {
+      if (popup.width != r.width || popup.height != r.height)
         popup_pixels.clear();
-        popup_w = 0;
-        popup_h = 0;
-      }
       b->GetHost()->Invalidate(PET_VIEW);
     }
     popup = r;
@@ -247,8 +238,6 @@ public:
     if (!show) {
       force_full_repaint = true;
       popup_pixels.clear();
-      popup_w = 0;
-      popup_h = 0;
       b->GetHost()->Invalidate(PET_VIEW);
     }
   }
@@ -264,7 +253,7 @@ public:
   }
   void blit_popup(unsigned char *dst, uint32_t &ux0, uint32_t &uy0,
                   uint32_t &ux1, uint32_t &uy1) {
-    if (!popup_open || popup_pixels.empty() || popup_w <= 0 || popup_h <= 0)
+    if (!popup_open || popup_pixels.empty())
       return;
     int x = int(std::round(popup.x * scale));
     int y = int(std::round(popup.y * scale));
@@ -841,7 +830,10 @@ int main(int argc, char **argv) {
       }
       if (message.contains("op") && message["op"] == "quit")
         break;
-      CefPostTask(TID_UI, new Work([j = std::move(message)] { command(j); }));
+      CefPostTask(TID_UI,
+                  new Work([j = std::move(message)]() mutable {
+                    command(std::move(j));
+                  }));
     }
     CefPostTask(TID_UI, new Work([] { command({{"op", "quit"}}); }));
   });

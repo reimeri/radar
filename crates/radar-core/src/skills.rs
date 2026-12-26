@@ -280,7 +280,7 @@ pub struct Link {
 }
 
 pub fn expand(text: &str, links: &[Link]) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(text.len());
     let mut start = 0;
     for link in links {
         out.push_str(&text[start..link.range.start]);
