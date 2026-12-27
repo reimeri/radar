@@ -729,7 +729,7 @@ impl App {
             space().height(8),
             section("SPELL CHECK"),
             self.preference_row(
-                "Check messages, answers and notes",
+                "Enable checking",
                 theme::switch(self.settings.spellcheck.enabled)
                     .on_toggle(Message::SpellcheckEnabled)
             ),
