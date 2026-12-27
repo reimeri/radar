@@ -17,10 +17,6 @@ round_window='roundrectangle 0,0 %[fx:w-1],%[fx:h-1] 18,18'
 rsvg-convert -w 112 assets/icon/radar.svg |
 magick -respect-parentheses "$art/marketing-bg.png" \
     -resize '1672x1041^' -gravity center -extent 1672x1041 +repage \
-    -modulate 75,124,168 -fill black -colorize 9 \
-    \( +clone -color-matrix '1 0 0.25  0 1 0.1  0 0 0.5' \) \
-    \( -size 1672x1041 -define gradient:center=490,200 -define gradient:radii=680,480 \
-       radial-gradient:white-black -level 0,65% \) -composite \
     \( png:- -background none -gravity center \
        \( -fill white -font DejaVu-Sans-Bold -pointsize 96 -kerning -5 label:Radar -trim +repage \
           -gravity west -splice 24x0 \) +append \) \
