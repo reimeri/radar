@@ -15,7 +15,6 @@ pub const AGE_SIZE: f32 = 10.;
 pub const UNDO_SIZE: f32 = 16.;
 pub const HEIGHT: f32 = 18.;
 pub const PADDING: f32 = 6.;
-pub const RIGHT: f32 = 8.;
 
 pub fn slot<'a, Message: 'a>(width: f32) -> Element<'a, Message> {
     space().width(width).height(HEIGHT).into()
@@ -90,10 +89,10 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for SessionAction<'_,
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits);
         let size = content.size();
-        let position = iced::Point::new(RIGHT, size.height - PADDING - HEIGHT);
+        let position = iced::Point::new(PADDING, size.height - PADDING - HEIGHT);
         let slot_limits = layout::Limits::new(
             Size::ZERO,
-            Size::new((size.width - 2. * RIGHT).max(0.), HEIGHT),
+            Size::new((size.width - 2. * PADDING).max(0.), HEIGHT),
         );
         let resting = self
             .resting

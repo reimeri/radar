@@ -1,5 +1,5 @@
 use super::*;
-use crate::session_wave;
+use crate::{session_action::PADDING as ROW_PADDING, session_wave};
 use iced::widget::column;
 
 pub(super) enum SidebarRow {
@@ -104,9 +104,13 @@ impl CollapsedList {
 const SETTLE_FONT_SIZE: f32 = 12.;
 pub(super) const SESSION_METADATA_GAP: f32 = 6.;
 const SIDEBAR_VERTICAL_INSET: f32 = 4.;
-const SIDEBAR_CONTENT_PADDING: f32 = crate::session_action::RIGHT;
-pub(super) const COLLAPSED_ROW_HEIGHT: f32 =
-    crate::session_action::HEIGHT + 2. * crate::session_action::PADDING;
+const SIDEBAR_HORIZONTAL_INSET: f32 = 8.;
+const HEADER_PADDING: iced::Padding = iced::Padding {
+    left: ROW_PADDING,
+    right: ROW_PADDING + crate::scrollbar::GUTTER,
+    ..iced::Padding::ZERO
+};
+pub(super) const COLLAPSED_ROW_HEIGHT: f32 = crate::session_action::HEIGHT + 2. * ROW_PADDING;
 pub(super) const COLLAPSED_ROW_GAP: f32 = 3.;
 pub(super) const COLLAPSED_VISIBLE_ROWS: usize = 10;
 
@@ -281,7 +285,7 @@ impl App {
         } else {
             Icon::Search.view(14.)
         };
-        let control = theme::button(container(icon).center_x(18).center_y(24))
+        let control = theme::button(container(icon).align_left(18).center_y(24))
             .padding(0)
             .width(18)
             .height(24)
@@ -334,7 +338,7 @@ impl App {
             .style(card),
             center,
             tooltip(
-                theme::button(container(Icon::Plus.view(16.)).center_x(18).center_y(24))
+                theme::button(container(Icon::Plus.view(16.)).align_right(18).center_y(24))
                     .padding(0)
                     .width(18)
                     .height(24)
@@ -353,14 +357,7 @@ impl App {
 
     pub(super) fn sidebar(&self) -> Element<'_, Message> {
         let colors = &self.preset().colors;
-        let mut list = column![
-            container(self.sidebar_header()).padding(
-                iced::Padding::ZERO
-                    .left(SIDEBAR_CONTENT_PADDING)
-                    .right(SIDEBAR_CONTENT_PADDING + 8. - theme::SCROLLBAR_EDGE_INSET),
-            )
-        ]
-        .spacing(8);
+        let mut list = column![container(self.sidebar_header()).padding(HEADER_PADDING)].spacing(8);
         let epoch = self.sidebar_epoch;
         let range = self.sidebar_list.visible();
         let mut rows: Vec<(usize, bool, Element<'_, Message>)> = vec![(
@@ -375,7 +372,7 @@ impl App {
                         .size(10)
                         .style(theme::muted),
                 )
-                .padding([10., SIDEBAR_CONTENT_PADDING])
+                .padding([10., ROW_PADDING])
                 .into(),
                 SidebarRow::Session(session_index, status) => {
                     let session = &self.sessions[*session_index];
@@ -420,7 +417,7 @@ impl App {
                                 column![ellipsized_text(&session.title, 13., None), metadata]
                                     .spacing(3),
                             )
-                            .padding([crate::session_action::PADDING, SIDEBAR_CONTENT_PADDING])
+                            .padding(ROW_PADDING)
                             .width(Fill),
                             status,
                             colors,
@@ -513,9 +510,9 @@ impl App {
         container(list.push(collapsed_sections))
             .padding(iced::Padding {
                 top: SIDEBAR_VERTICAL_INSET,
-                right: theme::SCROLLBAR_EDGE_INSET,
+                right: SIDEBAR_HORIZONTAL_INSET - crate::scrollbar::GUTTER,
                 bottom: SIDEBAR_VERTICAL_INSET,
-                left: 8.,
+                left: SIDEBAR_HORIZONTAL_INSET,
             })
             .width(self.sidebar_width())
             .height(Fill)
@@ -561,7 +558,7 @@ impl App {
         let collapsed = &self.collapsed[kind as usize];
         let expanded = self.collapsed_expanded(kind);
         let visible = self.collapsed_list_visible(kind);
-        let header_padding = iced::Padding::from([8., SIDEBAR_CONTENT_PADDING])
+        let header_padding = HEADER_PADDING
             .top(if first { 8. } else { SIDEBAR_VERTICAL_INSET })
             .bottom(if last || visible {
                 8.
@@ -605,7 +602,7 @@ impl App {
                                 .spacing(6)
                                 .align_y(iced::Center),
                             )
-                            .padding([crate::session_action::PADDING, SIDEBAR_CONTENT_PADDING])
+                            .padding(ROW_PADDING)
                             .width(Fill)
                             .height(COLLAPSED_ROW_HEIGHT),
                             SessionStatus::Working,
@@ -638,7 +635,7 @@ impl App {
                             .spacing(6)
                             .align_y(iced::Center),
                         )
-                        .padding([crate::session_action::PADDING, SIDEBAR_CONTENT_PADDING])
+                        .padding(ROW_PADDING)
                         .width(Fill)
                         .height(COLLAPSED_ROW_HEIGHT)
                         .style(if active {
