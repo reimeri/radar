@@ -2,6 +2,84 @@ use super::*;
 use radar_core::models::{ASTRA, LUNA};
 
 #[tokio::test]
+async fn theme_picker_hit_testing_clears_the_preview_between_groups() {
+    let app = app();
+    let size = Size::new(360., 960.);
+    let mut renderer = header_renderer();
+    let mut cache = iced_runtime::user_interface::Cache::new();
+    let mut preview = None;
+    let mut previous = None;
+    for y in (0..size.height as u32).step_by(10) {
+        let position = iced::Point::new(size.width / 2., y as f32);
+        let mut ui = iced_runtime::UserInterface::build(
+            pointer_input(app.theme_picker(preview), true, Default::default()),
+            size,
+            cache,
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        ui.update(
+            &[iced::Event::Mouse(mouse::Event::CursorMoved { position })],
+            mouse::Cursor::Available(position),
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        cache = ui.into_cache();
+        for message in messages {
+            if let Message::PreviewTheme(next) = message {
+                if let Some(index) = next {
+                    let dark = theme::PRESETS[index].theme.extended_palette().is_dark;
+                    if previous == Some(true) && !dark {
+                        assert!(preview.is_none());
+                        return;
+                    }
+                    previous = Some(dark);
+                }
+                preview = next;
+            }
+        }
+    }
+    panic!("expected to reach the light section after the dark section");
+}
+
+#[tokio::test]
+async fn theme_previews_are_transient_until_confirmed() {
+    use iced::{keyboard::key::Named, theme::Base};
+
+    let mut app = app();
+    let store = app.harness.as_ref().unwrap().store.clone();
+    let original = app.theme();
+    let other = theme::PRESETS
+        .iter()
+        .position(|p| p.theme.extended_palette().is_dark != original.extended_palette().is_dark)
+        .unwrap();
+    dispatch(&mut app, Message::ToggleSettings).await;
+    dispatch(&mut app, Message::SettingsTab(SettingsTab::General)).await;
+    dispatch(&mut app, Message::ShowThemes).await;
+    dispatch(&mut app, Message::PreviewTheme(Some(other))).await;
+    assert_eq!(app.theme(), theme::PRESETS[other].theme);
+    dispatch(&mut app, Message::Font(19.)).await;
+    assert_eq!(store.load().unwrap().0.settings.theme, original.name());
+    dispatch(&mut app, Message::PreviewTheme(None)).await;
+    assert_eq!(app.theme(), original);
+
+    dispatch(&mut app, footer_key(Named::ArrowDown)).await;
+    let preview = app.theme();
+    assert_ne!(preview, original);
+    dispatch(&mut app, footer_key(Named::Escape)).await;
+    assert_eq!(app.theme(), original);
+    assert!(app.right_panel == Some(RightPanel::Settings));
+
+    dispatch(&mut app, Message::ShowThemes).await;
+    dispatch(&mut app, footer_key(Named::ArrowDown)).await;
+    dispatch(&mut app, footer_key(Named::Enter)).await;
+    dispatch(&mut app, Message::CancelSettings).await;
+    assert_eq!(app.theme(), preview);
+    assert_eq!(store.load().unwrap().0.settings.theme, preview.name());
+}
+
+#[tokio::test]
 async fn dismissing_settings_discards_drafts_but_keeps_saved_values() {
     for (dismiss, saved_fast) in [
         (Message::CancelSettings, false),

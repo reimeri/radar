@@ -30,6 +30,7 @@ mod settings;
 mod sidebar;
 #[cfg(any(test, feature = "staged-capture"))]
 mod smoke;
+mod theme_picker;
 mod worktrees;
 
 use account_limits::{ResetCheck, ResetState};
@@ -403,6 +404,7 @@ enum FooterControl {
 }
 #[derive(Clone, Debug)]
 enum ContextMenu {
+    Themes(Option<usize>),
     Preview,
     ActivityFilters { projects: bool },
     At(MenuTarget, iced::Point),
@@ -583,6 +585,9 @@ pub enum Message {
     SessionModel(String),
     SessionEffort(String),
     Threshold(String),
+    ShowThemes,
+    Ignore,
+    PreviewTheme(Option<usize>),
     Theme(&'static str),
     Font(f32),
     ChatWidth(f32),
@@ -670,6 +675,9 @@ impl From<spellcheck::Request> for Message {
 
 impl App {
     fn preset(&self) -> &'static theme::Preset {
+        if let Some(ContextMenu::Themes(Some(index))) = self.context_menu {
+            return &theme::PRESETS[index];
+        }
         theme::preset(&self.catalog.settings.theme)
     }
 
@@ -1498,6 +1506,7 @@ impl App {
         );
         let dictating = self.dictation.is_some();
         let account_open = self.account_tab_open();
+        let previous_theme = self.preset();
         let task = self.update_inner(message);
         if !account_open && self.account_tab_open() && self.resets.checking_since().is_none() {
             self.resets.list = None;
@@ -1571,16 +1580,7 @@ impl App {
         {
             self.context_menu = None;
         }
-        if self.modal.is_some()
-            && matches!(
-                self.context_menu,
-                Some(
-                    ContextMenu::Panels(_)
-                        | ContextMenu::Preview
-                        | ContextMenu::ActivityFilters { .. }
-                )
-            )
-        {
+        if self.modal.is_some() && self.panel_popup_open() {
             self.context_menu = None;
         }
         if self.modal.is_some() || self.context_menu.is_some() {
@@ -1621,6 +1621,10 @@ impl App {
         };
         if let Some(start) = apply_timer {
             eprintln!("radar session switch: UI update: {:?}", start.elapsed());
+        }
+        if previous_theme.theme != self.preset().theme {
+            let highlight = self.prepare_code_highlights();
+            self.tasks.push(highlight);
         }
         Task::batch([task, close].into_iter().chain(self.tasks.drain(..)))
     }
@@ -2813,11 +2817,21 @@ impl App {
                 self.context_limits.insert(id, value);
             }
             Message::Threshold(value) => self.threshold_text = value,
+            Message::Ignore => {}
+            Message::ShowThemes => {
+                self.context_menu = Some(ContextMenu::Themes(None));
+                return theme_picker::reveal(theme::preset_index(&self.catalog.settings.theme));
+            }
+            Message::PreviewTheme(index) => {
+                if let Some(ContextMenu::Themes(cursor)) = &mut self.context_menu {
+                    *cursor = index;
+                }
+            }
             Message::Theme(name) => {
+                self.context_menu = None;
                 self.settings.theme = name.to_owned();
                 self.catalog.settings.theme = name.to_owned();
                 self.save_catalog();
-                return self.prepare_code_highlights();
             }
             Message::Font(value) => {
                 if (self.catalog.settings.font_size - value).abs() < f32::EPSILON {
@@ -3826,14 +3840,7 @@ impl App {
                 || self.browser.menu.is_some()
                 || self.worktrees.popup.is_some()
                 || self.text_menu_open()
-                || matches!(
-                    self.context_menu,
-                    Some(
-                        ContextMenu::Panels(_)
-                            | ContextMenu::Preview
-                            | ContextMenu::ActivityFilters { .. }
-                    )
-                ),
+                || self.panel_popup_open(),
             self.chat_selection.clone(),
         );
         let layers = stack![content];
@@ -4126,6 +4133,11 @@ impl App {
                         .center_x(Fill)
                         .center_y(Fill),
                 )
+                .into()
+        } else if let Some(ContextMenu::Themes(cursor)) = self.context_menu {
+            layers
+                .push(opaque(dismiss_layer(Message::CloseMenu)))
+                .push(self.theme_picker(cursor))
                 .into()
         } else if let Some(ContextMenu::Panels(cursor)) = self.context_menu {
             let positioned = container(opaque(self.panel_menu(cursor)))

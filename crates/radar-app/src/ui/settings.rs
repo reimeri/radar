@@ -4,7 +4,6 @@ use super::{
     text_menu::Input,
 };
 use crate::{ellipsized_text::ellipsized_text, icons::Icon, scrollbar::scroll, theme};
-use iced::theme::Base;
 use iced::{
     Center, Element, Fill, Right,
     widget::{Column, column, container, row, rule, slider, space, svg, text},
@@ -694,17 +693,10 @@ impl App {
             ),
             space().height(8),
             section("APPEARANCE"),
-            self.preference_row(
-                "Theme",
-                theme::dropdown(
-                    theme::PRESETS
-                        .iter()
-                        .map(|p| p.theme.name())
-                        .collect::<Vec<_>>(),
-                    Some(self.preset().theme.name()),
-                    Message::Theme
-                )
-            ),
+            row![text("Theme").size(14).width(Fill), self.theme_button()]
+                .padding([7, 4])
+                .spacing(8)
+                .align_y(Center),
             rule::horizontal(1),
             measure(
                 "Chat text",

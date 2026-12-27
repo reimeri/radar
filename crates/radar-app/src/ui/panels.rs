@@ -225,6 +225,18 @@ impl App {
         })
     }
 
+    pub(super) fn panel_popup_open(&self) -> bool {
+        matches!(
+            self.context_menu,
+            Some(
+                ContextMenu::Panels(_)
+                    | ContextMenu::Themes(_)
+                    | ContextMenu::Preview
+                    | ContextMenu::ActivityFilters { .. }
+            )
+        )
+    }
+
     pub(super) fn panel_menu_key(
         &mut self,
         cursor: Option<usize>,
@@ -349,12 +361,7 @@ impl App {
             }
             self.panel_motion = Some(Motion::new(width, velocity, Some(panel)));
         }
-        if matches!(
-            self.context_menu,
-            Some(
-                ContextMenu::Panels(_) | ContextMenu::Preview | ContextMenu::ActivityFilters { .. }
-            )
-        ) {
+        if self.panel_popup_open() {
             self.context_menu = None;
         }
         self.worktrees.popup = None;

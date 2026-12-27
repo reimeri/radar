@@ -21,15 +21,7 @@ impl App {
                     self.save_catalog();
                 }
                 self.browser.menu = None;
-                if matches!(
-                    self.context_menu,
-                    Some(
-                        ContextMenu::Panels(_)
-                            | ContextMenu::Preview
-                            | ContextMenu::ActivityFilters { .. }
-                            | ContextMenu::At(MenuTarget::Spelling(..) | MenuTarget::Text(_), _)
-                    )
-                ) {
+                if self.panel_popup_open() || self.text_menu_open() {
                     self.context_menu = None;
                 }
                 self.cancel_import_send("Pending send cancelled because the window lost focus.");
@@ -127,6 +119,9 @@ impl App {
                 }
                 if let Some(ContextMenu::Panels(cursor)) = self.context_menu {
                     return self.panel_menu_key(cursor, key, modifiers, repeat);
+                }
+                if let Some(ContextMenu::Themes(cursor)) = self.context_menu {
+                    return self.theme_picker_key(cursor, key, modifiers, repeat);
                 }
                 if self.text_menu_open()
                     || matches!(

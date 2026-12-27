@@ -68,7 +68,7 @@ pub struct Colors {
     pub secondary: Color,
     pub secondary_hover: Color,
     pub popover: Color,
-    menu_highlight: Pair,
+    pub menu_highlight: Pair,
     pub search: Color,
     pub error_surface: Color,
     pub selection: Color,
@@ -159,8 +159,16 @@ pub struct Preset {
     pub colors: Colors,
 }
 pub static PRESETS: LazyLock<Vec<Preset>> = LazyLock::new(|| {
-    Theme::ALL
-        .iter()
+    let mut themes: Vec<_> = Theme::ALL.iter().collect();
+    themes.sort_by_key(|t| {
+        (
+            !t.extended_palette().is_dark,
+            t.name() != DEFAULT_THEME,
+            t.name(),
+        )
+    });
+    themes
+        .into_iter()
         .map(|theme| Preset {
             theme: theme.clone(),
             colors: Colors::from_iced(theme),
@@ -180,12 +188,15 @@ static DEFAULT_PRESET_INDEX: LazyLock<usize> = LazyLock::new(|| {
         .expect("default theme must be shipped")
 });
 
-pub fn preset(name: &str) -> &'static Preset {
-    let index = PRESET_INDEX
+pub fn preset_index(name: &str) -> usize {
+    PRESET_INDEX
         .get(name)
         .copied()
-        .unwrap_or(*DEFAULT_PRESET_INDEX);
-    &PRESETS[index]
+        .unwrap_or(*DEFAULT_PRESET_INDEX)
+}
+
+pub fn preset(name: &str) -> &'static Preset {
+    &PRESETS[preset_index(name)]
 }
 
 pub fn colors(theme: &Theme) -> &'static Colors {
@@ -429,13 +440,23 @@ fn pick_list(theme: &Theme, status: pick_list_widget::Status) -> pick_list_widge
         placeholder_color: c.muted,
         handle_color: c.muted,
         background: c.secondary.into(),
-        border: iced::border::rounded(RADIUS_CONTROL)
-            .width(BORDER_WIDTH)
-            .color(if matches!(status, pick_list_widget::Status::Active) {
-                c.border
-            } else {
-                c.accent
-            }),
+        border: picker_border(c, matches!(status, pick_list_widget::Status::Active)),
+    }
+}
+
+fn picker_border(c: &Colors, idle: bool) -> iced::Border {
+    iced::border::rounded(RADIUS_CONTROL)
+        .width(BORDER_WIDTH)
+        .color(if idle { c.border } else { c.accent })
+}
+
+pub fn picker_button(theme: &Theme, status: button_widget::Status) -> button_widget::Style {
+    let c = colors(theme);
+    button_widget::Style {
+        background: Some(c.secondary.into()),
+        text_color: c.text,
+        border: picker_border(c, status == button_widget::Status::Active),
+        ..Default::default()
     }
 }
 

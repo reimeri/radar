@@ -151,6 +151,7 @@ enum Drag {
 #[derive(Default)]
 struct State {
     dragging: Cell<Option<Drag>>,
+    menu_pointer_active: bool,
 }
 
 impl Widget<Message, iced::Theme, iced::Renderer> for PointerInput<'_> {
@@ -212,6 +213,21 @@ impl Widget<Message, iced::Theme, iced::Renderer> for PointerInput<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        let state = tree.state.downcast_mut::<State>();
+        if !self.capture_keyboard
+            || matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. }))
+        {
+            state.menu_pointer_active = false;
+        } else if matches!(
+            event,
+            Event::Mouse(
+                mouse::Event::CursorMoved { .. }
+                    | mouse::Event::CursorLeft
+                    | mouse::Event::WheelScrolled { .. }
+            )
+        ) {
+            state.menu_pointer_active = true;
+        }
         if self.capture_keyboard
             && matches!(
                 event,
@@ -279,7 +295,6 @@ impl Widget<Message, iced::Theme, iced::Renderer> for PointerInput<'_> {
         if crate::chat_selection::selection_motion(event) {
             self.selection.borrow_mut().begin_motion();
         }
-        let state = tree.state.downcast_mut::<State>();
         let mut messages = Vec::new();
         let mut child_shell = Shell::new(&mut messages);
         self.content.as_widget_mut().update(
@@ -294,6 +309,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for PointerInput<'_> {
         );
         let root = std::cell::RefCell::new((&mut self.content, &mut tree.children[0]));
         shell.merge(child_shell, |message| match message {
+            Message::PreviewTheme(_) if !state.menu_pointer_active => Message::Ignore,
             Message::OpenImage(target, Some(mut source)) => {
                 let position = cursor.position().expect("image activation has a cursor");
                 source.translate(Vector::new(position.x, position.y));
