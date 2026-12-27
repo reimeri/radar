@@ -295,8 +295,8 @@ impl App {
             text_menu::Input::Search
                 .view("Search sessions…", &self.search)
                 .size(13)
-                .padding([0, 4])
-                .style(theme::search_input)
+                .padding([3.5, 8.])
+                .style(theme::input)
                 .into()
         } else {
             let badges = row(self
