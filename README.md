@@ -5,6 +5,8 @@ codex CLI is limited by the terminal and the ChatGPT desktop app is slow garbage
 
 ## Features
 
+Radar generally aims to support all the features of codex and generally follows similar implementation approach.
+
 - Native rust executable (uses [iced](https://github.com/iced-rs/iced) under the hood)
   - Extremely fast
   - Light on system resources
@@ -26,7 +28,6 @@ codex CLI is limited by the terminal and the ChatGPT desktop app is slow garbage
 - Git worktrees for parallel sessions
 - Skill support
 - Durable sessions which allow resuming even after a crash
-- Generally aims to support all the features of Codex
 
 ## Install
 
