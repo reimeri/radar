@@ -49,11 +49,13 @@ pub fn executable(name: &str) -> PathBuf {
     }
 }
 
-pub(crate) fn probe_audio(path: &Path, bytes: u64) -> Result<&'static str> {
-    ensure!(
-        bytes <= MAX_AUDIO_BYTES,
-        "Audio exceeds the 50 MiB encoded limit. Use a shorter or more compressed clip."
-    );
+pub(crate) struct Probe {
+    pub format: Value,
+    pub video: bool,
+    audio: bool,
+}
+
+pub(crate) fn probe(path: &Path) -> Result<Probe> {
     let output = Command::new(executable("timeout"))
         .args(["-s", "KILL", "5s"])
         .arg(executable("ffprobe"))
@@ -63,7 +65,7 @@ pub(crate) fn probe_audio(path: &Path, bytes: u64) -> Result<&'static str> {
             "-protocol_whitelist",
             "file",
             "-show_entries",
-            "format=format_name,duration:stream=codec_type:stream_disposition=attached_pic",
+            "format=format_name,duration:format_tags=major_brand:stream=codec_type:stream_disposition=attached_pic",
             "-of",
             "json",
             "-i",
@@ -74,29 +76,36 @@ pub(crate) fn probe_audio(path: &Path, bytes: u64) -> Result<&'static str> {
     match output.status.code() {
         Some(126 | 127) => bail!("Cannot run ffprobe. Install FFmpeg and reattach the recording."),
         Some(124 | 137) | None => {
-            bail!("Audio inspection timed out. Check the recording and reattach it.")
+            bail!("Media inspection timed out. Check the recording and retry.")
         }
         _ => {}
     }
     ensure!(
         output.status.success(),
-        "ffprobe could not identify the audio. Check the recording or convert it to WAV."
+        "ffprobe could not identify the media. Check the recording or convert it to a supported format."
     );
-    let probe: Value = serde_json::from_slice(&output.stdout)?;
+    let mut probe: Value = serde_json::from_slice(&output.stdout)?;
     let streams = probe["streams"]
         .as_array()
         .context("Missing recording streams")?;
-    ensure!(
-        !streams
+    Ok(Probe {
+        video: streams
             .iter()
             .any(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"] != 1),
-        "Recording contains video."
-    );
+        audio: streams.iter().any(|s| s["codec_type"] == "audio"),
+        format: probe["format"].take(),
+    })
+}
+
+pub(crate) fn probe_audio(path: &Path, bytes: u64) -> Result<&'static str> {
     ensure!(
-        streams.iter().any(|s| s["codec_type"] == "audio"),
-        "Recording contains no audio."
+        bytes <= MAX_AUDIO_BYTES,
+        "Audio exceeds the 50 MiB encoded limit. Use a shorter or more compressed clip."
     );
-    let mime = match probe["format"]["format_name"].as_str() {
+    let probe = probe(path)?;
+    ensure!(!probe.video, "Recording contains video.");
+    ensure!(probe.audio, "Recording contains no audio.");
+    let mime = match probe.format["format_name"].as_str() {
         Some("wav") => "audio/wav",
         Some("mp3") => "audio/mpeg",
         Some("ogg") => "audio/ogg",
@@ -104,7 +113,7 @@ pub(crate) fn probe_audio(path: &Path, bytes: u64) -> Result<&'static str> {
         Some("matroska,webm") => "audio/webm",
         _ => bail!("Unsupported audio container. Convert to WAV, MP3, M4A, audio WebM or Ogg."),
     };
-    if let Some(duration) = probe["format"]["duration"].as_str() {
+    if let Some(duration) = probe.format["duration"].as_str() {
         let seconds = duration.parse::<f64>()?;
         ensure!(seconds >= 0.025, "Use a clip at least 25 ms long.");
         ensure!(

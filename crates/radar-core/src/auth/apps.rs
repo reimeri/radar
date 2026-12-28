@@ -90,7 +90,7 @@ impl Apps {
             }
             let Some(cursor) = page["nextCursor"].as_str() else {
                 bail!(
-                    "{name} unavailable. Check that Sound is enabled in ChatGPT or Codex for this workspace."
+                    "{name} unavailable. Check connector access in ChatGPT or Codex for this workspace."
                 );
             };
             params = json!({"cursor":cursor});
@@ -140,8 +140,9 @@ impl Apps {
         Ok(bytes.to_vec())
     }
 
-    pub async fn upload(&self, name: &str, bytes: Vec<u8>) -> Result<Value> {
-        let create = json!({"file_name":name,"file_size":bytes.len(),"use_case":"codex"});
+    pub async fn upload(&self, name: &str, mime: &str, source: tokio::fs::File) -> Result<Value> {
+        let size = source.metadata().await?.len();
+        let create = json!({"file_name":name,"file_size":size,"use_case":"codex"});
         let (response, _) = self
             .auth
             .chatgpt_request(|| {
@@ -165,13 +166,15 @@ impl Apps {
             }
         }
         let response = request
-            .body(bytes)
+            .timeout(Duration::from_secs(600))
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(source)
             .send()
             .await
             .map_err(reqwest::Error::without_url)?;
         ensure!(
             response.status().is_success(),
-            "Continuation upload failed ({})",
+            "File upload failed ({})",
             response.status()
         );
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -189,13 +192,13 @@ impl Apps {
             match result["status"].as_str() {
                 Some("success") => {
                     return Ok(
-                        json!({"file_id":id,"download_url":result["download_url"].as_str().context("Missing file link")?,"file_name":name,"mime_type":"application/octet-stream"}),
+                        json!({"file_id":id,"download_url":result["download_url"].as_str().context("Missing file link")?,"file_name":name,"mime_type":mime}),
                     );
                 }
                 Some("retry") if tokio::time::Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(250)).await
                 }
-                _ => bail!("Could not finalize continuation upload"),
+                _ => bail!("Could not finalize file upload"),
             }
         }
     }

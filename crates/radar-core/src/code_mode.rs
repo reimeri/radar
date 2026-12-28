@@ -27,6 +27,7 @@ pub const GRAMMAR: &str = "\nstart: pragma_source | plain_source\npragma_source:
 mod apply_patch;
 mod catalog;
 mod live;
+mod video;
 pub(crate) use live::Calls;
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum ToolStop {
@@ -35,8 +36,8 @@ pub enum ToolStop {
 }
 use catalog::Capabilities;
 
-pub fn tools(child: bool, workspace: &std::path::Path) -> Value {
-    tool_catalog(Capabilities::conversation(child), workspace)
+pub fn tools(child: bool, workspace: &std::path::Path, model: &str) -> Value {
+    tool_catalog(Capabilities::conversation(child, model), workspace)
         .request
         .clone()
 }
@@ -182,6 +183,13 @@ struct Stored {
     values: HashMap<String, String>,
     bytes: usize,
 }
+pub(crate) struct AppTools {
+    pub apps: crate::auth::apps::Apps,
+    pub media: Arc<crate::media::MediaStore>,
+    pub workspace: std::path::PathBuf,
+    pub root: std::path::PathBuf,
+}
+
 pub struct CodeMode {
     services: Services,
     cells: Mutex<HashMap<String, Arc<Cell>>>,
@@ -206,7 +214,7 @@ impl CodeMode {
                 delegation,
                 editing,
                 images: None,
-                sound: None,
+                apps: None,
                 web: None,
                 browser: None,
             },
@@ -221,8 +229,8 @@ impl CodeMode {
         self.services.images = Some(images);
         self
     }
-    pub(crate) fn with_sound(mut self, sound: Option<Arc<crate::sound::Sound>>) -> Self {
-        self.services.sound = sound;
+    pub(crate) fn with_apps(mut self, apps: Option<Arc<AppTools>>) -> Self {
+        self.services.apps = apps;
         self
     }
     pub(crate) fn with_browser(mut self, browser: Option<crate::browser::AgentTab>) -> Self {
@@ -571,7 +579,7 @@ struct Services {
     delegation: Option<Delegation>,
     editing: bool,
     images: Option<Arc<ImageTools>>,
-    sound: Option<Arc<crate::sound::Sound>>,
+    apps: Option<Arc<AppTools>>,
     web: Option<Arc<crate::web_search::WebSearch>>,
 }
 struct Completion {
@@ -605,7 +613,7 @@ fn run_cell(
         delegation,
         editing,
         images,
-        sound,
+        apps,
         web,
     }: Services,
     stored: Arc<Mutex<Stored>>,
@@ -731,7 +739,8 @@ fn run_cell(
             questionnaires: delegation.is_some(),
             images: images.is_some(),
             image_generation: images.as_ref().is_some_and(|i| i.generation),
-            sound: sound.is_some(),
+            sound: apps.is_some(),
+            video: apps.is_some() && images.as_ref().expect("app media").audio_supported()?,
         }, shell.cwd());
         ctx.globals().set("__tools", catalog.definitions.as_str()).map_err(js_error)?;
         let stop = cell.cancel.clone();
@@ -761,7 +770,7 @@ fn run_cell(
                         let shell = shell.clone();
                         let delegation = delegation.clone();
                         let images = images.clone();
-                        let sound = sound.clone();
+                        let apps = apps.clone();
                         let browser = browser.clone();
                         let web = web.clone();
                         let tx = tx.clone();
@@ -803,7 +812,7 @@ fn run_cell(
                         if matches!(
                             name.as_str(),
                             "browser" | "web__run" | "view_image" | "image_gen__imagegen"
-                        ) || name.starts_with("sound__") {
+                        ) || name.starts_with("sound__") || name.starts_with("video_understanding__") {
                             let runtime = shell.runtime().clone();
                             runtime.spawn(async move {
                                 let _permit = permit;
@@ -883,10 +892,19 @@ fn run_cell(
                                                     web_metadata = Some(failure.metadata.clone());
                                                 }
                                             }),
-                                        name if name.starts_with("sound__") => sound
+                                        name if name.starts_with("video_understanding__") => apps
+                                            .as_ref()
+                                            .expect("validated video tool")
+                                            .video(name, &args, &token)
+                                            .await
+                                            .map(|(value, summary)| {
+                                                display = Some(summary);
+                                                value.to_string()
+                                            }),
+                                        name if name.starts_with("sound__") => apps
                                             .as_ref()
                                             .expect("validated Sound tool")
-                                            .call(name, &args, &token, &request, &observer)
+                                            .sound(name, &args, &token, &request, &observer)
                                             .await
                                             .map(|(value, media)| {
                                                 attachments.extend(media);

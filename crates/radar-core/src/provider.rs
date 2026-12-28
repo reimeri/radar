@@ -190,6 +190,7 @@ impl Provider {
         let mut body = request_base(session);
         body["tools"] = turn_tools(
             &session.project,
+            &session.model,
             session.child.is_some(),
             session.effort == crate::models::PERSISTENT,
         );
@@ -354,8 +355,8 @@ fn compaction_retry_starts(history: &History<Value>) -> Vec<usize> {
     starts
 }
 
-fn turn_tools(project: &std::path::Path, child: bool, persistent: bool) -> Value {
-    let mut tools = code_mode::tools(child, project);
+fn turn_tools(project: &std::path::Path, model: &str, child: bool, persistent: bool) -> Value {
+    let mut tools = code_mode::tools(child, project, model);
     if persistent {
         tools
             .as_array_mut()

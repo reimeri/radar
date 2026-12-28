@@ -423,8 +423,8 @@ impl Harness {
                 }),
                 session.child.is_none(),
             )
-            .with_sound(session.child.is_none().then(|| {
-                Arc::new(crate::sound::Sound {
+            .with_apps(session.child.is_none().then(|| {
+                Arc::new(crate::code_mode::AppTools {
                     apps: crate::auth::apps::Apps {
                         auth: self.auth.clone(),
                         base: "https://chatgpt.com/backend-api".into(),

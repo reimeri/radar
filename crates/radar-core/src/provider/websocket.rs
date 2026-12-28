@@ -288,6 +288,7 @@ impl Provider {
         let (claim, mut checkout) = oneshot::channel();
         let properties = request_base(session);
         let project = session.project.clone();
+        let model = session.model.clone();
         let child = session.child.is_some();
         let persistent = session.effort == crate::models::PERSISTENT;
         let task = runtime.spawn(async move {
@@ -301,7 +302,8 @@ impl Provider {
                 routing: TurnRouting::default(),
             };
             let build_tools = async {
-                tokio::task::spawn_blocking(move || turn_tools(&project, child, persistent)).await
+                tokio::task::spawn_blocking(move || turn_tools(&project, &model, child, persistent))
+                    .await
             };
             prepared.properties["tools"] = tokio::select! {
                 biased;

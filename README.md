@@ -15,6 +15,7 @@ Radar generally aims to support all the features of codex and generally follows 
   - [Shell and file editing](docs/code-mode.md)
   - [Async questionnaires](docs/questionnaires.md)
   - Image viewing and generation
+  - [Video analysis](docs/images.md#video-analysis) with Astra
   - [Sound generation and playback](docs/images.md#sound-generation)
   - Web search
   - [Integrated web browser](docs/browser.md)
@@ -43,7 +44,7 @@ chmod +x Radar-*-x86_64.AppImage
 ./Radar-*-x86_64.AppImage
 ```
 
-For audio, install FFmpeg (`ffprobe`, `ffmpeg`) and coreutils (`timeout`).
+For audio and video analysis, install FFmpeg (`ffprobe`, `ffmpeg`) and coreutils (`timeout`).
 For playback and dictation, install PipeWire tools (`pw-play`, `pw-record`).
 For PDF previews, the AppImage uses the system’s Poppler utilities
 (`poppler-utils` on Debian/Ubuntu/Fedora, `poppler` on Arch).

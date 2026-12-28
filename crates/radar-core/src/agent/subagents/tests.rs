@@ -123,9 +123,15 @@ async fn assert_tool_capabilities(
     let main = session == f.parent;
     assert_eq!(description.contains("sound__"), main);
     assert_eq!(actual.contains("sound__generate_audio"), main);
+    let video = main
+        && crate::models::model(request["model"].as_str().unwrap())
+            .unwrap()
+            .audio_input;
+    assert_eq!(description.contains("video_understanding__"), video);
+    assert_eq!(actual.contains("video_understanding__video_view"), video);
     for tool in definitions {
         let name = tool["name"].as_str().unwrap();
-        if name.starts_with("sound__") {
+        if name.starts_with("sound__") || name.starts_with("video_understanding__") {
             assert!(main && !description.contains(name));
         } else {
             assert!(description.contains(name));

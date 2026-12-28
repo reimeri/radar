@@ -19,9 +19,10 @@ pub(super) struct Capabilities {
     pub images: bool,
     pub image_generation: bool,
     pub sound: bool,
+    pub video: bool,
 }
 impl Capabilities {
-    pub fn conversation(child: bool) -> Self {
+    pub fn conversation(child: bool, model: &str) -> Self {
         Self {
             browser: !child,
             editing: !child,
@@ -31,6 +32,7 @@ impl Capabilities {
             images: true,
             image_generation: !child,
             sound: !child,
+            video: !child && crate::models::model(model).is_some_and(|m| m.audio_input),
         }
     }
 }
@@ -216,6 +218,9 @@ pub(super) fn definitions(capabilities: Capabilities, shell: String) -> Vec<Tool
     if capabilities.sound {
         tools.extend(sound_tools());
     }
+    if capabilities.video {
+        tools.extend(super::video::tools());
+    }
     if capabilities.questionnaires {
         let input_schema = json!({"type":"object","properties":{
                 "questions":{"type":"array","minItems":1,"maxItems":24,"description":"Questions in answer order, 1–24.","items":{
@@ -353,9 +358,14 @@ fn sound_tools() -> [Tool; 6] {
 pub(super) fn description(base: &str, tools: &[Tool]) -> String {
     let mut description = base.to_owned();
     let mut sound = false;
+    let mut video = false;
     for tool in tools {
         if tool.name.starts_with("sound__") {
             sound = true;
+            continue;
+        }
+        if tool.name.starts_with("video_understanding__") {
+            video = true;
             continue;
         }
         description.push_str(&format!(
@@ -370,6 +380,11 @@ pub(super) fn description(base: &str, tools: &[Tool]) -> String {
     if sound {
         description.push_str(
             "\n\nFor sound effects, ambience, instrumental music or speech, discover OpenAI Sound tools with `text(ALL_TOOLS.filter(t => t.name.startsWith(\"sound__\")))`.",
+        );
+    }
+    if video {
+        description.push_str(
+            "\n\nFor video analysis (including screen recordings and synchronized audio), discover OpenAI Video Understanding tools with `text(ALL_TOOLS.filter(t => t.name.startsWith(\"video_understanding__\")))`.",
         );
     }
     description

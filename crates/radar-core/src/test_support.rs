@@ -153,6 +153,10 @@ pub fn header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
 }
 
 pub async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+    String::from_utf8(read_request_bytes(socket).await).unwrap()
+}
+
+pub async fn read_request_bytes(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
     let mut bytes = vec![];
     let header_end = loop {
         let mut buffer = [0; 4096];
@@ -174,7 +178,7 @@ pub async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
         assert!(n > 0);
         bytes.extend_from_slice(&buffer[..n]);
     }
-    String::from_utf8(bytes).unwrap()
+    bytes
 }
 
 mod websocket;

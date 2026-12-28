@@ -266,7 +266,7 @@ inside the dev shell.
 
 ## Runtime dependencies
 
-Audio inspection runs FFmpeg’s `ffprobe` under `timeout` from `RADAR_MEDIA_TOOLS` (Nix shell
+Audio and video inspection runs FFmpeg’s `ffprobe` under `timeout` from `RADAR_MEDIA_TOOLS` (Nix shell
 and package) or `PATH` (install FFmpeg and coreutils on the AppImage host).
 Dictation uses PipeWire’s `pw-record`; playback pipes `ffmpeg` into `pw-play`.
 MP3 export uses FFmpeg's `libmp3lame` encoder. These use the same directory or

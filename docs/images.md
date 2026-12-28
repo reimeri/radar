@@ -23,8 +23,9 @@ You can also drag one or more local files onto a main conversation window.
   to the file reference. Other models receive just the reference.
 - **Videos and other files** appear as file tiles. Hover for the full name.
   The model receives the name, exact byte size, absolute snapshot path and
-  clipboard MIME type when available. No binary data is uploaded as a media
-  part, no frames are extracted, and no audio is transcribed. The agent can inspect the file using local tools.
+  clipboard MIME type when available. Attaching a video does not upload it.
+  The agent can inspect the file locally or use [Video Understanding](#video-analysis)
+  on Astra, which uploads the video to OpenAI.
   For example: “Look at the attached recording around 00:08.”
 - **Copying files in a file manager** imports the files in order, not the text of
   their paths. Radar accepts local URI lists (including GNOME copied-file lists).
@@ -67,6 +68,25 @@ file manager. Drop a mixed selection including a filename with spaces. Check
 that order and sizes survive reopening the draft, and that removing or moving
 the original video before sending does not break the model's snapshot path.
 Smoke fixtures do not exercise transfers from another Wayland client.
+
+## Video analysis
+
+With **GPT-6.3 Astra**, drop, paste or [tag](file-tags.md) an MP4 or WebM and
+ask about a specific event, such as “What changed just before the alert sounded?”
+The main agent can also inspect a video by local path. This requires access to
+OpenAI Video Understanding through your ChatGPT account.
+
+`get_metadata` uploads the entire selected video to OpenAI. `video_view` reuses
+the returned reference to request timestamped frames, audio, or both. If the
+reference expires, call `get_metadata` again using the local file or snapshot.
+Sampling can miss brief events; inspect a shorter interval at higher FPS for detail.
+
+```js
+const {source_ref} = await tools.video_understanding__get_metadata({path: "demo.mp4"});
+content(await tools.video_understanding__video_view({
+  source_ref, start: 5, end: 10, fps: 2, modalities: ["frames", "audio"]
+}));
+```
 
 ## Native audio
 

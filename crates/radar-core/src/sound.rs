@@ -1,14 +1,9 @@
-use crate::{
-    auth::apps::Apps,
-    image_tools::Destination,
-    media::{Media, MediaStore},
-};
+use crate::{code_mode::AppTools, image_tools::Destination, media::Media};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 use tokio::time::Instant;
@@ -17,15 +12,8 @@ use tokio_util::sync::CancellationToken;
 const LOOKUP: &str = "sound.get_audio_result";
 const CONNECTOR: &str = "connector_openai_audiogen";
 
-pub(crate) struct Sound {
-    pub apps: Apps,
-    pub media: Arc<MediaStore>,
-    pub workspace: PathBuf,
-    pub root: PathBuf,
-}
-
-impl Sound {
-    pub async fn call(
+impl AppTools {
+    pub async fn sound(
         &self,
         name: &str,
         args: &str,
@@ -92,10 +80,13 @@ impl Sound {
                         && path.extension().is_some_and(|ext| ext == "dat"),
                     "Use the private source_state returned by Sound"
                 );
-                let bytes = tokio::fs::read(path)
+                let file = tokio::fs::File::open(path)
                     .await
                     .context("Continuation missing. Recover the original task first")?;
-                *state = self.apps.upload("continuation.dat", bytes).await?;
+                *state = self
+                    .apps
+                    .upload("continuation.dat", "application/octet-stream", file)
+                    .await?;
             }
             let started = Instant::now();
             let result = self
@@ -415,10 +406,12 @@ async fn export_mp3(wav: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
     use crate::{
-        auth::Auth,
+        auth::{Auth, apps::Apps},
         code_mode::{Event, Observer},
+        media::MediaStore,
         test_support::{authenticated_store, header, read_request},
     };
+    use std::sync::Arc;
     use tokio::{io::AsyncWriteExt, net::TcpListener};
 
     #[tokio::test]
@@ -430,7 +423,7 @@ mod tests {
             let root = dir.path().join("state");
             let listener = TcpListener::bind("127.0.0.1:0").await?;
             let base = format!("http://{}", listener.local_addr()?);
-            let sound = Sound {
+            let sound = AppTools {
                 apps: Apps {
                     auth: Auth::new(authenticated_store(root.clone()))?,
                     base: base.clone(),
@@ -506,7 +499,7 @@ mod tests {
                 send.send(event).unwrap();
                 Ok(())
             });
-            let (result,media)=sound.call("sound__generate_audio",r#"{"caption":{"description":"click"},"seconds":1.2,"output_path":"cue.wav","mp3":false}"#,&CancellationToken::new(),"request",&observer).await?;
+            let (result,media)=sound.sound("sound__generate_audio",r#"{"caption":{"description":"click"},"seconds":1.2,"output_path":"cue.wav","mp3":false}"#,&CancellationToken::new(),"request",&observer).await?;
             assert!(downloads.try_recv()?);
             assert_eq!(downloads.try_recv()?, !missing);
             let requests = server.await?;

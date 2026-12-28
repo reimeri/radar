@@ -11,11 +11,12 @@ the descriptions and TypeScript signatures in `exec`, the JavaScript
 output schemas there. Shell, browser and subagent calls return native
 JavaScript values. Use the declared return types directly, without `JSON.parse`.
 
-The main agent's `exec` description includes a short [Sound](images.md#sound-generation)
-discovery hint instead of individual Sound declarations. Run
-`text(ALL_TOOLS.filter(t => t.name.startsWith("sound__")))` to read their descriptions
-and JSON schemas. The tools are already callable; discovery doesn't activate them
-or contact OpenAI. Subagents receive neither the hint nor the tools.
+The main agent's `exec` description includes short discovery hints instead of
+individual declarations for [Sound](images.md#sound-generation) and, on Astra,
+[Video Understanding](images.md#video-analysis). Read the schemas with
+`text(ALL_TOOLS.filter(t => t.name.startsWith("sound__")))` or use the
+`video_understanding__` prefix. The tools are already callable; discovery doesn't
+contact OpenAI. Subagents receive neither the hints nor the tools.
 
 The shell entry suggests `rg`, `fd`/`fdfind`, `locate`/`plocate`, and `jq` only
 when their executables are on the inherited `PATH` in the project directory.
