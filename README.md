@@ -1,6 +1,6 @@
 ![Radar coding agent with a staged session open](assets/marketing/radar-banner.png)
 
-Radar is a coding agent harness made for OpenAI models. It was created because the
+Radar is a Linux only coding agent harness made for OpenAI models. It was created because the
 codex CLI is limited by the terminal and the ChatGPT desktop app is slow garbage.
 
 ## Features
