@@ -31,6 +31,7 @@ mod sidebar;
 #[cfg(any(test, feature = "staged-capture"))]
 mod smoke;
 mod theme_picker;
+mod welcome;
 mod worktrees;
 
 use account_limits::{ResetCheck, ResetState};
@@ -572,6 +573,7 @@ pub enum Message {
     SettingsSaved(SettingsSave),
     SettingsTab(SettingsTab),
     Model(String),
+    WelcomeModel(&'static str),
     ModelEffort(String, String),
     ModelFast(String, bool),
     ModelContext(&'static str, String),
@@ -1676,6 +1678,7 @@ impl App {
                     | Message::StashProject(_)
                     | Message::TogglePanelPin(_)
                     | Message::ApplySettings
+                    | Message::WelcomeModel(_)
                     | Message::Theme(_)
                     | Message::Font(_)
                     | Message::ChatWidth(_)
@@ -2756,6 +2759,21 @@ impl App {
                 }
             }
             Message::Model(value) => self.settings.model = value,
+            Message::WelcomeModel(id) => {
+                self.settings.model = id.into();
+                self.catalog.settings.model = id.into();
+                if let Some(h) = &self.harness {
+                    let store = h.store.clone();
+                    let settings = self.catalog.settings.clone();
+                    self.tasks.push(self.io.run_catalog(move |writer| {
+                        Message::CatalogSaved(writer.apply(&store, settings).map_err(|e| {
+                            format!(
+                                "Could not save the default model: {e:#}. Select it again to retry."
+                            )
+                        }))
+                    }));
+                }
+            }
             Message::SettingsTab(tab) => {
                 if tab == SettingsTab::General && self.settings_tab != tab {
                     self.discover_dictionaries();
@@ -4769,7 +4787,13 @@ fn project_badge_named(path: &Path, name: &str) -> Element<'static, Message> {
 }
 
 fn project_badge_sized(path: &Path, name: &str, size: f32) -> Element<'static, Message> {
-    let color = project_color(path);
+    let hash = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
     container(
         text(project_initials(name))
             .size(size / 2.)
@@ -4777,24 +4801,7 @@ fn project_badge_sized(path: &Path, name: &str, size: f32) -> Element<'static, M
     )
     .center_x(size)
     .center_y(size)
-    .style(move |t| container::Style {
-        text_color: Some(theme::contrasting_ink(
-            color,
-            iced::theme::palette::mix(theme::colors(t).panel, color, theme::BADGE_ALPHA),
-        )),
-        background: Some(
-            Color {
-                a: theme::BADGE_ALPHA,
-                ..color
-            }
-            .into(),
-        ),
-        border: iced::Border {
-            radius: theme::RADIUS_SMALL.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    })
+    .style(theme::project_badge(hash))
     .into()
 }
 
@@ -4815,17 +4822,6 @@ fn project_initials(name: &str) -> String {
         .chain(end)
         .map(str::to_uppercase)
         .collect()
-}
-
-fn project_color(path: &Path) -> Color {
-    let hash = path
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .fold(0xcbf29ce484222325_u64, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-        });
-    theme::PROJECT_COLORS[(hash % theme::PROJECT_COLORS.len() as u64) as usize]
 }
 
 fn age(updated: u64) -> String {

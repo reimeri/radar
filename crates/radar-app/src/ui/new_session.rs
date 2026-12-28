@@ -36,29 +36,48 @@ impl App {
     }
 
     fn welcome_card(&self) -> Element<'_, Message> {
+        use super::settings::SignIn;
+
         let width = self.center_dimensions().1;
         if width < 200. {
-            return container(self.sign_in_controls(true)).center(Fill).into();
+            return container(self.sign_in_controls(SignIn::Compact))
+                .center(Fill)
+                .into();
         }
 
         static LOGO: std::sync::LazyLock<widget::svg::Handle> =
             std::sync::LazyLock::new(|| widget::svg::Handle::from_memory(radar_core::APP_ICON));
+        let setup = width >= 320. && self.catalog.projects.is_empty() && self.sessions.is_empty();
+        let (logo_size, title_size) = if setup { (60, 26) } else { (56, 24) };
         let intro = column![
-            widget::svg(LOGO.clone()).width(56).height(56),
-            theme::primary_label("Welcome to Radar").size(24).center(),
+            widget::svg(LOGO.clone()).width(logo_size).height(logo_size),
+            theme::primary_label("Welcome to Radar")
+                .size(title_size)
+                .center(),
         ]
         .spacing(16)
         .align_x(iced::Center);
-        let inset = if width < 320. { 8. } else { 16. };
-        let welcome = container(
-            column![intro, self.sign_in_controls(false)]
-                .spacing(24)
-                .align_x(iced::Center)
-                .width(Fill),
-        )
-        .padding([32., 2. * inset])
-        .max_width(392)
-        .style(card);
+        let content = column![intro].align_x(iced::Center).width(Fill);
+        let inset = if setup || width < 320. { 8. } else { 16. };
+        let welcome = if setup {
+            let content = content
+                .push(self.appearance_choices())
+                .push(self.model_choices())
+                .push(self.sign_in_controls(SignIn::Welcome));
+            container(content.spacing(28))
+                .padding([32, if width < 420. { 16 } else { 34 }])
+                .max_width(428)
+                .style(super::welcome::card)
+        } else {
+            container(
+                content
+                    .push(self.sign_in_controls(SignIn::Standard))
+                    .spacing(24),
+            )
+            .padding([32., 2. * inset])
+            .max_width(392)
+            .style(card)
+        };
         container(scroll(container(welcome).center_x(Fill)))
             .padding(iced::Padding::new(inset).left(inset + crate::scrollbar::GUTTER))
             .center(Fill)

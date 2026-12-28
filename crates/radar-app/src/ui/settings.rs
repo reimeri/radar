@@ -16,6 +16,12 @@ use radar_core::{
 };
 use std::collections::{HashMap, HashSet};
 
+pub(super) enum SignIn {
+    Compact,
+    Standard,
+    Welcome,
+}
+
 fn context_limit(raw: &str) -> Result<Option<u64>, &'static str> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -342,18 +348,26 @@ impl App {
         table
     }
 
-    pub(super) fn sign_in_controls(&self, compact: bool) -> Element<'_, Message> {
+    pub(super) fn sign_in_controls(&self, layout: SignIn) -> Element<'_, Message> {
         if self.login_cancel.is_none() {
             let login = self.harness.as_ref().map(|_| Message::Login);
             let label = "Sign in with ChatGPT";
-            if compact {
-                return super::rail_button(Icon::LogIn.view(18.), label, true, login);
-            }
-            return theme::button(Icon::LogIn.label(label, 14.))
-                .style(theme::primary)
-                .padding([8, 12])
-                .on_press_maybe(login)
-                .into();
+            let button = match layout {
+                SignIn::Compact => {
+                    return super::rail_button(Icon::LogIn.view(18.), label, true, login);
+                }
+                SignIn::Standard => theme::button(Icon::LogIn.label(label, 14.))
+                    .style(theme::primary)
+                    .padding([8, 12]),
+                SignIn::Welcome => theme::button(
+                    container(Icon::LogIn.label(theme::primary_label(label), 15.))
+                        .center_x(Fill)
+                        .center_y(46),
+                )
+                .padding(0)
+                .style(theme::palette_action),
+            };
+            return button.on_press_maybe(login).into();
         }
 
         let copy = self
@@ -362,7 +376,7 @@ impl App {
             .map(|url| Message::Copy(url.clone()));
         let copy_label = "Copy login URL";
         let cancel_label = "Cancel login";
-        if compact {
+        if matches!(layout, SignIn::Compact) {
             return column![]
                 .push(copy.map(|m| super::rail_button(Icon::Copy.view(18.), copy_label, false, m)))
                 .push(super::rail_button(
@@ -412,7 +426,7 @@ impl App {
             .align_y(Center)
             .into()
         } else {
-            self.sign_in_controls(false)
+            self.sign_in_controls(SignIn::Standard)
         };
         let configured = self.api_key_configured;
         let draft = Store::validate_api_key(&self.api_key_draft);

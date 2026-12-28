@@ -3,7 +3,7 @@ use iced::theme::{
     palette::{Pair, mix},
 };
 use iced::{
-    Color, Degrees, Element, Theme, gradient,
+    Color, Degrees, Element, Theme, color, gradient,
     widget::{
         self, button as button_widget, container, markdown, overlay::menu,
         pick_list as pick_list_widget, text_editor, text_input, toggler,
@@ -22,7 +22,7 @@ pub const RADIUS_CONTROL: f32 = 8.;
 pub const RADIUS_SURFACE: f32 = 12.;
 pub const BORDER_WIDTH: f32 = 1.;
 pub const SESSION_WAVE_ALPHA: f32 = 0.18;
-pub const BADGE_ALPHA: f32 = 0.18;
+const BADGE_ALPHA: f32 = 0.18;
 pub const SCROLLBAR_WIDTH: f32 = 5.;
 pub const SCROLLBAR_GAP: f32 = 2.;
 pub const SCROLLBAR_EDGE_INSET: f32 = 2.;
@@ -719,16 +719,31 @@ pub fn panel_card_button(theme: &Theme, status: button_widget::Status) -> button
     }
 }
 
-pub const PROJECT_COLORS: [Color; 8] = [
-    Color::from_rgb8(197, 193, 112),
-    Color::from_rgb8(137, 190, 146),
-    Color::from_rgb8(118, 188, 194),
-    Color::from_rgb8(139, 170, 221),
-    Color::from_rgb8(184, 151, 217),
-    Color::from_rgb8(216, 145, 177),
-    Color::from_rgb8(221, 158, 122),
-    Color::from_rgb8(199, 181, 137),
+const PROJECT_COLORS: [(Color, Color); 8] = [
+    (color!(197, 193, 112), color!(161, 155, 8)),
+    (color!(137, 190, 146), color!(16, 163, 74)),
+    (color!(118, 188, 194), color!(0, 155, 173)),
+    (color!(139, 170, 221), color!(48, 115, 223)),
+    (color!(184, 151, 217), color!(146, 77, 215)),
+    (color!(216, 145, 177), color!(213, 61, 132)),
+    (color!(221, 158, 122), color!(223, 89, 35)),
+    (color!(199, 181, 137), color!(207, 141, 16)),
 ];
+
+pub fn project_badge(hash: u64) -> impl Fn(&Theme) -> container::Style {
+    let (dark, light) = PROJECT_COLORS[(hash % PROJECT_COLORS.len() as u64) as usize];
+    move |theme| {
+        let (tint, alpha) = if theme.extended_palette().is_dark {
+            (dark, BADGE_ALPHA)
+        } else {
+            (light, 0.36)
+        };
+        let surface = mix(colors(theme).panel, tint, alpha);
+        container::background(tint.scale_alpha(alpha))
+            .color(contrasting_ink(tint, surface))
+            .border(iced::border::rounded(RADIUS_SMALL))
+    }
+}
 
 pub fn tool_code(theme: &Theme) -> container::Style {
     container::Style {

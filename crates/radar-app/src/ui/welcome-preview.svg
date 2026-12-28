@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="170" height="70" viewBox="0 0 170 70">
+  <rect width="170" height="70" rx="6" fill="{background}"/>
+  <path d="M6 0H46V70H6Q0 70 0 64V6Q0 0 6 0" fill="{sidebar}"/>
+  <rect x="3" y="18" width="39" height="12" rx="3" fill="{selection}"/>
+  <rect x="98" y="8" width="63" height="14" rx="4" fill="{bubble}"/>
+  <rect x="58" y="49" width="103" height="14" rx="4" fill="{bubble}"/>
+  <g fill="none" stroke-width="3" stroke-linecap="round">
+    <path d="M8 10H24M106 15H152M60 31H137M60 38H115" stroke="{ink}"/>
+    <path d="M14 36H30M14 48H38M14 60H33M65 56H84" stroke="{muted}"/>
+    <path d="M34 10H38M36 8V12" stroke="{ink}" stroke-width="1"/>
+    <path d="M14 24H36" stroke="{accent}"/>
+  </g>
+  <circle cx="8" cy="24" r="2" fill="{accent}"/>
+  <circle cx="8" cy="36" r="2" fill="{ink}"/>
+  <circle cx="8" cy="48" r="2" fill="{ink}"/>
+  <circle cx="8" cy="60" r="2" fill="{ink}"/>
+  <circle cx="153" cy="56" r="4" fill="{accent}"/>
+</svg>
