@@ -35,13 +35,15 @@ threads. Only share the `radar stream` lines; other stderr may include paths.
 - **`save`**: The timestamp marks the end of an async session save. Subtract
   `wait` to see whether it overlapped a gap before a burst. This includes
   scheduling and lock waits, not just SQLite commit time.
-- **`refresh` → `row_draw`**: Compare cumulative bytes on the changed reply row
-  with the WebSocket totals. If small deltas arrive steadily but the first
-  refresh is large, check UI scheduling (updates normally coalesce for
-  about 32 ms). If refreshes start small but the first draw is large or
-  late, check layout and rendering. `row_draw` marks the first draw of the
+- **`refresh` → `row_draw`**: At refresh, `available` is the session's reply
+  size and `total` is the prefix released to Markdown. The difference is
+  queued for display. Radar smooths bursts on the same roughly 32 ms cadence
+  as session updates, so `total` can advance without a new WebSocket event.
+  If `available` lags steady deltas, check UI scheduling. If `total` grows
+  steadily but the first draw is large or late, check layout and rendering.
+  `row_draw` marks the first draw of the
   Markdown row intersecting the viewport, not GPU presentation. Its `total`
-  counts the whole reply, even if the latest lines are below the viewport.
+  counts the entire released prefix, even if the latest lines are below the viewport.
   Superseded or offscreen updates may have no draw.
 
 ## Sending a message

@@ -240,7 +240,7 @@ async fn change_stream_delivers_pre_subscription_and_coalesced_updates() {
     let h = app.harness.as_ref().unwrap().clone();
     h.edit(&id, |s| s.title = "before subscription".into())
         .unwrap();
-    let mut stream = updates(&Updates(h.clone()));
+    let mut stream = updates(&(Updates(h.clone()), app.playback_wake.clone()));
     let event = stream.next().await.unwrap();
     dispatch(&mut app, event).await;
     assert_eq!(app.current().unwrap().title, "before subscription");

@@ -1,5 +1,85 @@
 use super::*;
 
+fn start_reply(app: &mut App, now: Instant) -> ConversationSnapshot {
+    let mut source = snapshot(Session::new("/chat".into(), &app.catalog.settings));
+    app.refresh_snapshot(source.clone(), now);
+    let text = "Overview λ 東京 — ".repeat(30) + "résumé";
+    let reply = Entry::new(EntryKind::Reply { final_at: None }, text);
+    source.revision += 1;
+    source.status = ConversationStatus::Writing(reply.id.clone());
+    source.activity = Activity::Running;
+    Arc::make_mut(&mut source.session).entries.push(reply);
+    app.refresh_snapshot(source.clone(), now);
+    source
+}
+
+#[tokio::test(start_paused = true)]
+async fn reply_burst_drains_through_normal_updates_without_another_provider_change() {
+    use iced::futures::StreamExt;
+
+    let mut app = app();
+    let mut changes = updates(&(
+        Updates(app.harness.clone().unwrap()),
+        app.playback_wake.clone(),
+    ));
+    changes.next().await.unwrap();
+    let mut now = Instant::now();
+    let mut source = start_reply(&mut app, now);
+    let first = &app.current().unwrap().entries[0].text;
+    assert!(!first.is_empty() && source.entries[0].text.starts_with(first));
+    assert!(first.len() < source.entries[0].text.len());
+    let mut visible = first.len();
+    assert!(matches!(changes.next().await, Some(Message::Changed)));
+    now += streaming::INTERVAL;
+    app.refresh_snapshot(source.clone(), now);
+    assert!(app.current().unwrap().entries[0].text.len() > visible);
+    visible = app.current().unwrap().entries[0].text.len();
+    assert!(visible < source.entries[0].text.len());
+    let text = source.entries[0].text.clone() + " 🦀";
+    source.revision += 1;
+    source.activity = Activity::Idle;
+    source.status = ConversationStatus::Completed;
+    let finished = &mut Arc::make_mut(&mut source.session).entries[0];
+    finished.text.push_str(" 🦀");
+    finished.kind = EntryKind::Reply { final_at: Some(1) };
+    let completed_at = now + streaming::INTERVAL;
+    while visible < text.len() {
+        assert!(now < completed_at + streaming::DRAIN);
+        assert!(matches!(changes.next().await, Some(Message::Changed)));
+        now += streaming::INTERVAL;
+        app.refresh_snapshot(source.clone(), now);
+        let entry = &app.current().unwrap().entries[0];
+        assert!(entry.text.len() > visible && text.starts_with(&entry.text));
+        visible = entry.text.len();
+        assert_eq!(
+            matches!(entry.kind, EntryKind::Reply { final_at: Some(_) }),
+            visible == text.len()
+        );
+    }
+    assert!(now > completed_at);
+    assert!(!app.refresh_snapshot(source, now));
+}
+
+#[tokio::test]
+async fn stopping_or_reopening_a_stream_shows_the_full_received_reply() {
+    let mut app = app();
+    let now = Instant::now();
+    let source = start_reply(&mut app, now);
+    let text = &source.entries[0].text;
+    assert!(app.current().unwrap().entries[0].text.len() < text.len());
+    let mut stopping = source.clone();
+    stopping.revision += 1;
+    stopping.status = ConversationStatus::Stopping;
+    app.refresh_snapshot(stopping, now);
+    assert_eq!(&app.current().unwrap().entries[0].text, text);
+    app.refresh_snapshot(
+        snapshot(Session::new("/elsewhere".into(), &app.catalog.settings)),
+        now,
+    );
+    app.refresh_snapshot(source.clone(), now);
+    assert_eq!(&app.current().unwrap().entries[0].text, text);
+}
+
 #[tokio::test]
 async fn streaming_reparse_invalidates_even_a_zero_length_selection_anchor() {
     let mut app = app();

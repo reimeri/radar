@@ -30,6 +30,7 @@ mod settings;
 mod sidebar;
 #[cfg(any(test, feature = "staged-capture"))]
 mod smoke;
+mod streaming;
 mod theme_picker;
 mod welcome;
 mod worktrees;
@@ -279,6 +280,8 @@ pub struct App {
     catalog: Catalog,
     sessions: Vec<Arc<SessionSummary>>,
     current_session: Option<ConversationSnapshot>,
+    playback: Option<streaming::Playback>,
+    playback_wake: PlaybackWake,
     draft_session: Option<Session>,
     new_draft: NewSessionDraft,
     new_draft_dirty: bool,
@@ -751,6 +754,8 @@ impl App {
             catalog,
             sessions: vec![],
             current_session: None,
+            playback: None,
+            playback_wake: PlaybackWake::default(),
             draft_session: None,
             new_draft,
             new_draft_dirty: false,
@@ -1089,6 +1094,7 @@ impl App {
             return false;
         }
         let Some(conversation) = self.selected.as_ref().and_then(|id| h.get(id)) else {
+            self.playback = None;
             if self.current_session.take().is_some() {
                 self.details = Default::default();
                 self.equations.leave_session();
@@ -1109,15 +1115,24 @@ impl App {
             self.prepare_visible();
             return false;
         };
-        let snapshot = conversation.view();
+        self.refresh_snapshot(conversation.view(), Instant::now())
+    }
+
+    fn refresh_snapshot(&mut self, mut snapshot: ConversationSnapshot, now: Instant) -> bool {
         let previous = self
             .current_session
             .as_ref()
             .filter(|s| s.id == snapshot.id);
-        if previous.is_some_and(|s| s.revision == snapshot.revision) {
+        if self.playback.is_none() && previous.is_some_and(|s| s.revision == snapshot.revision) {
             return false;
         }
-        let timing = Trace::for_session(&snapshot.id).map(|trace| (trace, Instant::now()));
+        let timing =
+            Trace::for_session(&snapshot.id).map(|trace| (trace, snapshot.session.clone()));
+        self.playback =
+            streaming::Playback::advance(self.playback.take(), previous, &mut snapshot, now);
+        if self.playback.is_some() {
+            self.playback_wake.0.notify_one();
+        }
         let mut refreshed = Vec::new();
         if let Some(previous) = previous {
             let old = &previous.entries;
@@ -1126,20 +1141,22 @@ impl App {
                 let Some(entry) = entry else {
                     continue;
                 };
-                if let Some((trace, start)) = timing
+                if let Some((trace, raw)) = &timing
                     && matches!(entry.kind, EntryKind::Reply { .. })
                     && (index >= old.len() || old[index].text != entry.text)
                 {
+                    let total = entry.text.len();
+                    let received = raw.entries[index].text.len();
                     trace.log(
-                        start,
-                        format_args!("refresh row={index} total={}", entry.text.len()),
+                        now,
+                        format_args!("refresh row={index} available={received} total={total}"),
                     );
                     refreshed.push((
                         entry.id.clone(),
                         DrawTrace {
-                            trace,
+                            trace: *trace,
                             row: index,
-                            refreshed: std::cell::Cell::new(Some(start)),
+                            refreshed: std::cell::Cell::new(Some(now)),
                         },
                     ));
                 }
@@ -3808,7 +3825,10 @@ impl App {
         let mounted_rows = &self.sidebar_rows[self.sidebar_list.visible()];
         let running = self.running();
         if let Some(harness) = &self.harness {
-            subscriptions.push(Subscription::run_with(Updates(harness.clone()), updates));
+            subscriptions.push(Subscription::run_with(
+                (Updates(harness.clone()), self.playback_wake.clone()),
+                updates,
+            ));
             if self.account.is_some() {
                 subscriptions.push(self.usage_subscription(harness));
             }
@@ -5109,18 +5129,33 @@ impl std::hash::Hash for Updates {
         std::ptr::hash(Arc::as_ptr(&self.0), state);
     }
 }
-fn updates(data: &Updates) -> iced::futures::stream::BoxStream<'static, Message> {
-    let mut changes = data.0.subscribe();
+#[derive(Clone, Default)]
+struct PlaybackWake(Arc<tokio::sync::Notify>);
+
+impl std::hash::Hash for PlaybackWake {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::ptr::hash(Arc::as_ptr(&self.0), state);
+    }
+}
+
+fn updates(data: &(Updates, PlaybackWake)) -> iced::futures::stream::BoxStream<'static, Message> {
+    let (Updates(harness), PlaybackWake(wake)) = data.clone();
+    let mut changes = harness.subscribe();
     changes.mark_changed();
     Box::pin(iced::stream::channel(
         1,
         async move |mut output: iced::futures::channel::mpsc::Sender<Message>| {
-            while changes.changed().await.is_ok() {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = wake.notified() => {}
+                    result = changes.changed() => if result.is_err() { break; }
+                }
                 changes.borrow_and_update();
                 if output.send(Message::Changed).await.is_err() {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(32)).await;
+                tokio::time::sleep(streaming::INTERVAL).await;
             }
         },
     ))
