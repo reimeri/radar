@@ -688,16 +688,8 @@ impl Conversation {
     }
 
     pub(super) async fn save_async(self: &Arc<Self>) -> Result<()> {
-        let timing = crate::stream_trace::Trace::for_session(&self.id)
-            .map(|trace| (trace, std::time::Instant::now()));
         let conversation = self.clone();
-        let result = tokio::task::spawn_blocking(move || conversation.save()).await;
-        if let Some((trace, start)) = timing {
-            let end = std::time::Instant::now();
-            let ok = matches!(result, Ok(Ok(())));
-            trace.log(end, format_args!("save wait={:?} ok={ok}", end - start));
-        }
-        result?
+        tokio::task::spawn_blocking(move || conversation.save()).await?
     }
 }
 

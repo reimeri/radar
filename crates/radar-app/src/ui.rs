@@ -81,7 +81,6 @@ use radar_core::{
         Catalog, Entry, EntryKind, FilingKind, NewSessionDraft, PanelShortcut, Project, Session,
         SessionSummary, Settings, Store, UserMessage,
     },
-    stream_trace::Trace,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -195,13 +194,6 @@ struct Markdown {
     images: HashMap<String, (usize, usize)>,
     window: Option<crate::message_window::Window>,
     eager_heights: std::cell::RefCell<Vec<f32>>,
-    draw_trace: Option<DrawTrace>,
-}
-
-struct DrawTrace {
-    trace: Trace,
-    row: usize,
-    refreshed: std::cell::Cell<Option<Instant>>,
 }
 
 impl Markdown {
@@ -228,7 +220,7 @@ impl Markdown {
         settings: markdown::Settings,
         viewer: &chat_selection::Viewer<'a>,
     ) -> Element<'a, Message> {
-        let content = if let Some(window) = &self.window {
+        if let Some(window) = &self.window {
             window.view(self.content.items(), settings, viewer)
         } else {
             crate::transcript_viewport::observe_layout(
@@ -244,24 +236,7 @@ impl Markdown {
                     None
                 },
             )
-        };
-        let Some(draw) = &self.draw_trace else {
-            return content;
-        };
-        crate::transcript_viewport::observe_draw(content, move || {
-            if let Some(refreshed) = draw.refreshed.take() {
-                let now = Instant::now();
-                draw.trace.log(
-                    now,
-                    format_args!(
-                        "row_draw row={} total={} since_refresh={:?}",
-                        draw.row,
-                        self.source.text.len(),
-                        now - refreshed
-                    ),
-                );
-            }
-        })
+        }
     }
 }
 
@@ -1126,14 +1101,11 @@ impl App {
         if self.playback.is_none() && previous.is_some_and(|s| s.revision == snapshot.revision) {
             return false;
         }
-        let timing =
-            Trace::for_session(&snapshot.id).map(|trace| (trace, snapshot.session.clone()));
         self.playback =
             streaming::Playback::advance(self.playback.take(), previous, &mut snapshot, now);
         if self.playback.is_some() {
             self.playback_wake.0.notify_one();
         }
-        let mut refreshed = Vec::new();
         if let Some(previous) = previous {
             let old = &previous.entries;
             for (index, entry) in old.changes(&snapshot.entries) {
@@ -1141,25 +1113,6 @@ impl App {
                 let Some(entry) = entry else {
                     continue;
                 };
-                if let Some((trace, raw)) = &timing
-                    && matches!(entry.kind, EntryKind::Reply { .. })
-                    && (index >= old.len() || old[index].text != entry.text)
-                {
-                    let total = entry.text.len();
-                    let received = raw.entries[index].text.len();
-                    trace.log(
-                        now,
-                        format_args!("refresh row={index} available={received} total={total}"),
-                    );
-                    refreshed.push((
-                        entry.id.clone(),
-                        DrawTrace {
-                            trace: *trace,
-                            row: index,
-                            refreshed: std::cell::Cell::new(Some(now)),
-                        },
-                    ));
-                }
                 if index < old.len()
                     && matches!(entry.kind, EntryKind::User { .. })
                     && old[index].text != entry.text
@@ -1240,11 +1193,6 @@ impl App {
             self.transcript.end();
         }
         self.prepare_visible();
-        for (id, draw) in refreshed {
-            if let Some(markdown) = self.markdown.get_mut(&id) {
-                markdown.draw_trace = Some(draw);
-            }
-        }
         true
     }
     fn edit_session_settings(&mut self, edit: impl FnOnce(&mut Session) + Send + 'static) {

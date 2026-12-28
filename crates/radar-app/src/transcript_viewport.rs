@@ -39,22 +39,10 @@ pub fn observe_layout<'a, Message: 'a>(
     })
 }
 
-pub fn observe_draw<'a, Message: 'a>(
-    content: Element<'a, Message>,
-    on_draw: impl Fn() + 'a,
-) -> Element<'a, Message> {
-    Element::new(Viewport {
-        frame: None,
-        content,
-        observer: Observer::Draw(Box::new(on_draw)),
-    })
-}
-
 type Probe<'a, Message> = dyn Fn(Layout<'_>, &Rectangle) -> Option<Message> + 'a;
 enum Observer<'a, Message> {
     Viewport(u64, Box<dyn Fn(Geometry) -> Message + 'a>),
     Layout(Box<Probe<'a, Message>>),
-    Draw(Box<dyn Fn() + 'a>),
 }
 struct Viewport<'a, Message> {
     frame: Option<(std::rc::Rc<crate::conversation_find::Frame>, f32)>,
@@ -192,11 +180,6 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Viewport<'_, Mess
             cursor,
             viewport,
         );
-        if let Observer::Draw(on_draw) = &self.observer
-            && layout.bounds().intersects(viewport)
-        {
-            on_draw();
-        }
     }
 
     fn mouse_interaction(

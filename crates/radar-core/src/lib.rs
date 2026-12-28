@@ -23,7 +23,6 @@ pub mod shell;
 pub mod skills;
 mod sound;
 pub mod store;
-pub mod stream_trace;
 pub mod web_search;
 
 use std::path::{Path, PathBuf};

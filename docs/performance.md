@@ -3,48 +3,7 @@
 Start with the operation that feels slow. Sending a prompt, loading a session
 and drawing its first frame exercise different parts of Radar. The traces
 below report local phases on stderr without including paths, message text or
-raw session IDs. Only the streaming trace observes provider traffic.
-
-## Streaming a reply
-
-If several lines appear at once, quit Radar and launch it from a terminal
-with `RADAR_TRACE_STREAM=1 radar`. To capture a development run to a private
-file rather than printing every delta to the terminal:
-
-```sh
-log=$(mktemp /tmp/radar-stream.XXXXXXXX)
-echo "$log"
-RADAR_TRACE_STREAM=1 nix develop --command just run 2>"$log"
-grep '^radar stream ' "$log"
-```
-
-Keep the chat selected and scrolled to the bottom. Group lines by the hex
-key (unique to a session within this run) and compare the `+…ms` timestamps
-on the shared monotonic clock. Use timestamps rather than line order across
-threads. Only share the `radar stream` lines; other stderr may include paths.
-
-- **`ws sent` → `ws delta`**: Each agent request starts a new sequence.
-  `bytes` is the UTF-8 size of one text delta, `total` accumulates per text
-  item, and `gap` is time since the previous logged WebSocket event.
-  One large first delta differs from many small ones read back-to-back.
-  Timestamps mark when Radar read each frame, not server generation or
-  network arrival. Reasoning and message boundaries are logged, not their content.
-  At `ws completed`, Radar reconciles the reply with the provider's final
-  message. A jump beyond the delta total at that point can be text that
-  was never streamed, rather than a delayed UI update.
-- **`save`**: The timestamp marks the end of an async session save. Subtract
-  `wait` to see whether it overlapped a gap before a burst. This includes
-  scheduling and lock waits, not just SQLite commit time.
-- **`refresh` → `row_draw`**: At refresh, `available` is the session's reply
-  size and `total` is the prefix released to Markdown. The difference is
-  queued for display. Radar smooths bursts on the same roughly 32 ms cadence
-  as session updates, so `total` can advance without a new WebSocket event.
-  If `available` lags steady deltas, check UI scheduling. If `total` grows
-  steadily but the first draw is large or late, check layout and rendering.
-  `row_draw` marks the first draw of the
-  Markdown row intersecting the viewport, not GPU presentation. Its `total`
-  counts the entire released prefix, even if the latest lines are below the viewport.
-  Superseded or offscreen updates may have no draw.
+session IDs. They don't measure time to the first model response.
 
 ## Sending a message
 

@@ -341,7 +341,6 @@ impl App {
                         let mut markdown = Markdown {
                             fences: Default::default(),
                             eager_heights: Default::default(),
-                            draw_trace: None,
                             images: HashMap::new(),
                             window: None,
                             source: session.entries.shared(index),

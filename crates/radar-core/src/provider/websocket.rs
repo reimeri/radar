@@ -556,7 +556,6 @@ impl Provider {
                 continue;
             }
             sent?;
-            let mut timing = history.and_then(|_| crate::stream_trace::Stream::sent(session_id));
             let mut stream = ResponseStream {
                 previous_calls: history
                     .into_iter()
@@ -580,7 +579,6 @@ impl Provider {
                     _ if reused && before_output => continue 'attempt,
                     _ => return Err(interrupted(None)),
                 };
-                let read = timing.as_mut().map(|trace| (trace, Instant::now()));
                 let event: Value = match msg {
                     Message::Text(text) => {
                         serde_json::from_str(&text).context("Invalid JSON in WebSocket event")?
@@ -588,9 +586,6 @@ impl Provider {
                     Message::Ping(_) | Message::Pong(_) => continue,
                     _ => bail!("Unexpected non-text ChatGPT WebSocket message"),
                 };
-                if let Some((trace, at)) = read {
-                    trace.received(at, &event);
-                }
                 if let Some(routing) = routing.as_deref_mut() {
                     routing.capture(&event);
                 }
