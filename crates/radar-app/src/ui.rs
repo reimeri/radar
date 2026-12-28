@@ -80,6 +80,7 @@ use radar_core::{
         Catalog, Entry, EntryKind, FilingKind, NewSessionDraft, PanelShortcut, Project, Session,
         SessionSummary, Settings, Store, UserMessage,
     },
+    stream_trace::Trace,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -89,7 +90,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::questionnaire;
@@ -193,6 +194,13 @@ struct Markdown {
     images: HashMap<String, (usize, usize)>,
     window: Option<crate::message_window::Window>,
     eager_heights: std::cell::RefCell<Vec<f32>>,
+    draw_trace: Option<DrawTrace>,
+}
+
+struct DrawTrace {
+    trace: Trace,
+    row: usize,
+    refreshed: std::cell::Cell<Option<Instant>>,
 }
 
 impl Markdown {
@@ -219,7 +227,7 @@ impl Markdown {
         settings: markdown::Settings,
         viewer: &chat_selection::Viewer<'a>,
     ) -> Element<'a, Message> {
-        if let Some(window) = &self.window {
+        let content = if let Some(window) = &self.window {
             window.view(self.content.items(), settings, viewer)
         } else {
             crate::transcript_viewport::observe_layout(
@@ -235,7 +243,24 @@ impl Markdown {
                     None
                 },
             )
-        }
+        };
+        let Some(draw) = &self.draw_trace else {
+            return content;
+        };
+        crate::transcript_viewport::observe_draw(content, move || {
+            if let Some(refreshed) = draw.refreshed.take() {
+                let now = Instant::now();
+                draw.trace.log(
+                    now,
+                    format_args!(
+                        "row_draw row={} total={} since_refresh={:?}",
+                        draw.row,
+                        self.source.text.len(),
+                        now - refreshed
+                    ),
+                );
+            }
+        })
     }
 }
 
@@ -1092,6 +1117,8 @@ impl App {
         if previous.is_some_and(|s| s.revision == snapshot.revision) {
             return false;
         }
+        let timing = Trace::for_session(&snapshot.id).map(|trace| (trace, Instant::now()));
+        let mut refreshed = Vec::new();
         if let Some(previous) = previous {
             let old = &previous.entries;
             for (index, entry) in old.changes(&snapshot.entries) {
@@ -1099,6 +1126,23 @@ impl App {
                 let Some(entry) = entry else {
                     continue;
                 };
+                if let Some((trace, start)) = timing
+                    && matches!(entry.kind, EntryKind::Reply { .. })
+                    && (index >= old.len() || old[index].text != entry.text)
+                {
+                    trace.log(
+                        start,
+                        format_args!("refresh row={index} total={}", entry.text.len()),
+                    );
+                    refreshed.push((
+                        entry.id.clone(),
+                        DrawTrace {
+                            trace,
+                            row: index,
+                            refreshed: std::cell::Cell::new(Some(start)),
+                        },
+                    ));
+                }
                 if index < old.len()
                     && matches!(entry.kind, EntryKind::User { .. })
                     && old[index].text != entry.text
@@ -1179,6 +1223,11 @@ impl App {
             self.transcript.end();
         }
         self.prepare_visible();
+        for (id, draw) in refreshed {
+            if let Some(markdown) = self.markdown.get_mut(&id) {
+                markdown.draw_trace = Some(draw);
+            }
+        }
         true
     }
     fn edit_session_settings(&mut self, edit: impl FnOnce(&mut Session) + Send + 'static) {
