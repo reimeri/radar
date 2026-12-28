@@ -15,12 +15,10 @@ codex CLI is limited by the terminal and the ChatGPT desktop app is slow garbage
   - Image viewing and generation
   - [Sound generation and playback](docs/images.md#sound-generation)
   - Web search
-  - [Integrated browser](docs/browser.md)
+  - [Integrated web browser](docs/browser.md)
   - [Subagents](docs/subagents.md)
 - [File tags](docs/file-tags.md) and [pasted or dropped attachments](docs/images.md#attach-files-to-chat)
-- Voice dictation in chat, [questionnaire answers](docs/questionnaires.md#dictation)
-  and [project notes](docs/images.md#dictate-project-notes). Record for up to five
-  minutes, even through dialogs or while using another app. Press Stop to transcribe.
+- Voice dictation
 - Spell checking
 - Markdown and LaTeX rendering, with syntax highlighting for language-tagged code blocks
 - [File previews](docs/file-previews.md) for audio, PDF, text/code, Markdown, images, SVG, and CSV
@@ -28,13 +26,11 @@ codex CLI is limited by the terminal and the ChatGPT desktop app is slow garbage
 - Git worktrees for parallel sessions
 - Skill support
 - Durable sessions which allow resuming even after a crash
-- Generally supports all the features of Codex
+- Generally aims to support all the features of Codex
 
 ## Install
 
 Radar requires x86_64 Linux and a Wayland desktop.
-Upgrading from Orbit? [Move your settings and sessions](#migrating-from-orbit)
-before launching Radar for the first time.
 
 ### AppImage
 
@@ -107,53 +103,3 @@ Radar stores state under `$XDG_CONFIG_HOME/radar` (default `~/.config/radar`):
 | `auth.json`, `image-api-key.json` | OAuth credentials and the optional image API key                                           |
 | `instance.lock`                   | Prevents concurrent writes by two app instances                                            |
 
-### Migrating from Orbit
-
-Radar does not import Orbit data on startup. **Quit both apps** and back up
-the entire `$XDG_CONFIG_HOME/orbit` directory (default `~/.config/orbit`),
-including credentials, SQLite sidecar files and any uncommitted work in
-`worktrees/`. Keep that backup private.
-
-Run this once in a terminal. It moves the whole directory and leaves a link
-for absolute paths in old sessions, attachments and Git worktree registrations.
-
-```sh
-(
-  set -e
-  case ${XDG_CONFIG_HOME:-} in
-    /*) cd "$XDG_CONFIG_HOME" ;;
-    *)  cd "$HOME/.config" ;;
-  esac
-  if [ -e radar ] || [ -L radar ]; then
-    echo "Radar data already exists. Nothing moved." >&2
-    exit 1
-  fi
-  mv -T -- orbit radar
-  ln -sT radar orbit
-)
-```
-
-If you already launched Radar, move its directory aside first. The two
-session databases cannot be merged by copying files over each other.
-Leave your project checkouts in place; renaming the GitHub repository
-does not require renaming local directories.
-Keep the `orbit -> radar` link and use only Radar from now on. If the link
-step fails, your data is in `radar`; retry just the `ln` command from the
-same config directory.
-
-For each Orbit-managed Git worktree, run the following **inside that
-worktree** to transfer its management marker. This does not change the
-branch or working files.
-
-```sh
-gitdir=$(git rev-parse --absolute-git-dir) &&
-  mv -n -- "$gitdir/orbit-created" "$gitdir/radar-created"
-```
-
-If you installed custom dictionaries, move them from `orbit/dictionaries/`
-to `radar/dictionaries/` under `$XDG_DATA_HOME` (default `~/.local/share`).
-Rename any `ORBIT_*` environment overrides to `RADAR_*`. The file index
-cache rebuilds automatically.
-
-Launch Radar and check your projects, a session with attachments and any
-worktrees before retiring the backup.
