@@ -4459,21 +4459,22 @@ impl App {
                     tooltip::Position::Bottom,
                 )
                 .style(card);
-                let stop = tooltip(
-                    theme::button(container(Icon::Square.view(16.)).center_x(32).center_y(32))
-                        .padding(0)
-                        .on_press_maybe(running.then(|| Message::StopAgent(session.id.clone())))
-                        .style(theme::text_button),
-                    text("Stop").size(12),
-                    tooltip::Position::Bottom,
-                )
-                .style(card);
+                let mut controls = row![status].spacing(4).align_y(iced::Center);
+                if running {
+                    let stop =
+                        theme::button(container(Icon::Square.view(16.)).center_x(32).center_y(32))
+                            .padding(0)
+                            .on_press(Message::StopAgent(session.id.clone()))
+                            .style(theme::text_button);
+                    controls = controls.push(
+                        tooltip(stop, text("Stop").size(12), tooltip::Position::Bottom).style(card),
+                    );
+                }
                 let side_width = if compact { 60. } else { 170. };
                 row![
                     container(back).width(side_width),
                     title,
-                    container(row![status, stop].spacing(4).align_y(iced::Center))
-                        .align_right(side_width),
+                    container(controls).align_right(side_width),
                 ]
                 .spacing(8)
                 .align_y(iced::Center)
