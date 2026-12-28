@@ -157,7 +157,7 @@ impl Default for Settings {
             max_concurrent_subagents: default_max_concurrent_subagents(),
             compact_percent: 90,
             sidebar_width: 240.,
-            settings_width: 320.,
+            settings_width: 480.,
             font_size: 15.,
             chat_width: 900.,
             resume_last: true,
