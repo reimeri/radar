@@ -160,6 +160,7 @@ impl App {
     pub(super) fn modal_view<'a>(&'a self, modal: &'a Modal) -> Element<'a, Message> {
         let colors = &self.preset().colors;
         let (title, body, confirm) = match modal {
+            Modal::Worktree(dialog) => return self.worktree_removal_view(dialog),
             Modal::NoteImage(path) => {
                 return self.image_view.view(
                     path.display().to_string(),

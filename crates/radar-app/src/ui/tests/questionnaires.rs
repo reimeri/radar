@@ -226,7 +226,8 @@ async fn sidebar_search_leaves_questionnaire_interactive() {
 #[tokio::test]
 async fn questionnaire_draft_survives_eviction_and_dismiss_does_not_send() {
     let mut app = app();
-    stored_session(&mut app, PathBuf::from("/project")).await;
+    let project = app.smoke_dir.clone().unwrap();
+    stored_session(&mut app, project).await;
     type_message(&mut app, "Unsent composer text").await;
     let owner = app.selected.clone().unwrap();
     let h = app.harness.clone().unwrap();

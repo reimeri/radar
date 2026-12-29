@@ -294,7 +294,15 @@ impl App {
             return matches!(target, Target::Input(selection) if selection.field == Input::Modal)
                 && matches!(
                     self.modal,
-                    Some(Modal::Rename(_) | Modal::RenameProject(_) | Modal::AddProject)
+                    Some(
+                        Modal::Rename(_)
+                            | Modal::RenameProject(_)
+                            | Modal::AddProject
+                            | Modal::Worktree(worktree_removal::Dialog::Remove {
+                                backup: true,
+                                ..
+                            })
+                    )
                 );
         }
         match target {

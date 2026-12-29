@@ -11,7 +11,10 @@ use std::{
 
 const MARKER: &str = "radar-created";
 
-async fn git<S: AsRef<OsStr>, const N: usize>(dir: &Path, args: [S; N]) -> Result<Vec<u8>> {
+async fn git_output(
+    dir: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+) -> Result<std::process::Output> {
     let out = tokio::time::timeout(
         Duration::from_secs(60),
         crate::git::local_command(dir).args(args).output(),
@@ -24,7 +27,11 @@ async fn git<S: AsRef<OsStr>, const N: usize>(dir: &Path, args: [S; N]) -> Resul
         "{}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
-    Ok(out.stdout)
+    Ok(out)
+}
+
+async fn git(dir: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Vec<u8>> {
+    Ok(git_output(dir, args).await?.stdout)
 }
 
 async fn git_path(dir: &Path, flag: &str) -> Result<PathBuf> {
@@ -34,27 +41,79 @@ async fn git_path(dir: &Path, flag: &str) -> Result<PathBuf> {
     )))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkout {
     pub path: PathBuf,
     pub branch: Option<OsString>,
+    pub head: String,
     pub label: String,
     pub primary: bool,
     pub managed: bool,
-    pub locked: bool,
+    pub lock: Option<String>,
     pub available: bool,
     created: Option<u64>,
 }
 
-impl Checkout {
-    pub fn removable_from(&self, current: &Path) -> bool {
-        self.managed
-            && !self.primary
-            && self.branch.is_some()
-            && self.available
-            && !self.locked
-            && self.path != current
+#[derive(Debug, PartialEq, Eq)]
+pub struct Removal {
+    pub tree: Checkout,
+    pub changes: Vec<Change>,
+    pub warning: Option<String>,
+    pub unreferenced: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Change {
+    pub path: PathBuf,
+    pub status: [u8; 2],
+    pub bytes: Option<u64>,
+}
+
+fn file_bytes(path: &Path) -> std::io::Result<u64> {
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_dir() {
+        return Ok(metadata.len());
     }
+    std::fs::read_dir(path)?.try_fold(0, |sum, entry| Ok(sum + file_bytes(&entry?.path())?))
+}
+
+async fn changes(path: &Path) -> Result<(Vec<Change>, Option<String>)> {
+    let status = git_output(
+        path,
+        [
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--ignored=matching",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )
+    .await?;
+    let root = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        for record in status.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let [x, y, b' ', name @ ..] = record else {
+                bail!("Invalid Git status record");
+            };
+            files.push(Change {
+                path: OsStr::from_bytes(name).into(),
+                status: [*x, *y],
+                bytes: None,
+            });
+        }
+        if files.iter().all(|f| f.status == *b"!!") {
+            for file in &mut files {
+                file.bytes = file_bytes(&root.join(&file.path)).ok();
+            }
+        }
+        let warning = (!status.stderr.is_empty())
+            .then(|| String::from_utf8_lossy(&status.stderr).trim().to_owned());
+        Ok((files, warning))
+    })
+    .await?
 }
 
 #[derive(Clone, Debug)]
@@ -183,19 +242,19 @@ impl Repo {
             ));
             let mut branch = None;
             let mut head = String::new();
-            let mut locked = false;
+            let mut lock = None;
             let mut missing = false;
             let mut bare = false;
             for field in fields.by_ref().take_while(|s| !s.is_empty()) {
                 if let Some(name) = field.strip_prefix(b"branch refs/heads/") {
                     branch = Some(OsStr::from_bytes(name).to_owned());
                 } else if let Some(hash) = field.strip_prefix(b"HEAD ") {
-                    head = format!(
-                        "{} (detached)",
-                        String::from_utf8_lossy(&hash[..7.min(hash.len())])
-                    );
+                    head = std::str::from_utf8(hash)?.to_owned();
+                } else if field == b"locked" {
+                    lock = Some(String::new());
+                } else if let Some(reason) = field.strip_prefix(b"locked ") {
+                    lock = Some(String::from_utf8_lossy(reason).into_owned());
                 } else {
-                    locked |= field == b"locked" || field.starts_with(b"locked ");
                     missing |= field == b"prunable" || field.starts_with(b"prunable ");
                     bare |= field == b"bare";
                 }
@@ -238,16 +297,18 @@ impl Repo {
             {
                 created = reflog_birth(&current, loose_logs.as_deref(), branch).await;
             }
-            let label = branch
-                .as_ref()
-                .map_or(head, |b| b.to_string_lossy().into_owned());
+            let label = branch.as_ref().map_or_else(
+                || format!("{:.7} (detached)", head),
+                |b| b.to_string_lossy().into_owned(),
+            );
             trees.push(Checkout {
                 path,
                 branch,
+                head,
                 label,
                 primary: is_primary,
                 managed: owned,
-                locked,
+                lock,
                 available,
                 created,
             });
@@ -425,43 +486,95 @@ impl Repo {
         bail!("Could not reserve a unique worktree name. Try again.")
     }
 
-    pub async fn remove(&self, path: &Path, state: &Path) -> Result<()> {
-        self.open(path).await?;
+    pub async fn review_removal(&self, path: &Path, state: &Path) -> Result<Removal> {
         let fresh = Self::read(&self.current, state).await?;
         ensure!(
-            fresh
-                .trees
-                .iter()
-                .any(|t| t.path == path && t.removable_from(&fresh.current)),
-            "This worktree cannot be removed."
+            fresh.common == self.common,
+            "Repository changed. Refresh the worktree list."
         );
-        ensure!(
-            git(
-                path,
+        if let Some(nested) = fresh
+            .trees
+            .iter()
+            .find(|t| t.path != path && t.path.starts_with(path) && t.available)
+        {
+            bail!(
+                "This folder contains another checkout at {}. Move or remove that checkout first.",
+                nested.path.display()
+            );
+        }
+        let tree = fresh
+            .trees
+            .into_iter()
+            .find(|t| t.path == path && !t.primary)
+            .context("Not a linked worktree of this repository. Refresh the list.")?;
+        let (changes, warning) = if tree.available {
+            self.open(path).await?;
+            match changes(path).await {
+                Ok(result) => result,
+                Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+            }
+        } else {
+            ensure!(
+                !tokio::fs::try_exists(path).await?,
+                "{} exists but isn't a valid checkout. Check the folder before removing it.",
+                path.display()
+            );
+            (Vec::new(), None)
+        };
+        let unreferenced = if tree.branch.is_none() && !tree.head.is_empty() {
+            let count = git(
+                &self.common,
                 [
-                    "status",
-                    "--porcelain=v1",
-                    "-z",
-                    "--ignored=matching",
-                    "--untracked-files=all",
-                    "--ignore-submodules=none"
-                ]
+                    "rev-list",
+                    "--count",
+                    &tree.head,
+                    "--not",
+                    "--branches",
+                    "--tags",
+                    "--remotes",
+                ],
             )
-            .await?
-            .is_empty(),
-            "Worktree contains local changes, untracked or ignored files. Preserve them before removing {}.",
-            path.display()
+            .await?;
+            std::str::from_utf8(&count)?.trim().parse()?
+        } else {
+            0
+        };
+        Ok(Removal {
+            tree,
+            changes,
+            warning,
+            unreferenced,
+        })
+    }
+
+    pub async fn remove(&self, review: &Removal, state: &Path, backup: Option<&str>) -> Result<()> {
+        let tree = &review.tree;
+        ensure!(
+            self.review_removal(&tree.path, state).await? == *review,
+            "The worktree changed. Nothing was removed. Review it again before removing it."
         );
-        git(
-            &self.current,
-            [
-                "worktree".as_ref(),
-                "remove".as_ref(),
-                "--".as_ref(),
-                path.as_os_str(),
-            ],
-        )
-        .await?;
+        if let Some(name) = backup {
+            git(&self.common, ["branch", "--", name, &tree.head])
+                .await
+                .context("Couldn't create the backup branch. The worktree was not removed")?;
+        }
+        let mut args = vec![
+            OsStr::new("worktree"),
+            OsStr::new("remove"),
+            OsStr::new("--force"),
+        ];
+        if tree.lock.is_some() {
+            args.push(OsStr::new("--force"));
+        }
+        args.extend([OsStr::new("--"), tree.path.as_os_str()]);
+        let result = git(&self.common, args).await;
+        if let Some(name) = backup {
+            result.with_context(|| {
+                format!("Created branch {name}, but Git couldn't remove the worktree")
+            })?;
+        } else {
+            result?;
+        }
         Ok(())
     }
 }
@@ -528,7 +641,7 @@ mod tests {
             !state.join("worktrees").exists(),
             "discovery/selection must not allocate a worktree"
         );
-        assert!(repo.remove(&main, &state).await.is_err());
+        assert!(repo.review_removal(&main, &state).await.is_err());
         command(&main, &["branch", "reserved-name"]);
         fs::create_dir_all(repo.managed.join("occupied")).unwrap();
         let from_default = repo
@@ -558,42 +671,34 @@ mod tests {
         assert_eq!(repo.trees.len(), 4);
         assert_eq!(repo.branches.len(), 5);
         assert_eq!(repo.trees.iter().filter(|t| t.managed).count(), 2);
-        assert!(repo.remove(&external, &state).await.is_err());
-        assert!(repo.remove(&from_default, &state).await.is_err());
-
+        let clean = repo.review_removal(&from_topic, &state).await.unwrap();
+        assert!(clean.changes.is_empty() && clean.warning.is_none());
         command(&main, &["config", "status.showUntrackedFiles", "no"]);
         fs::create_dir_all(main.join(".git/info")).unwrap();
-        fs::write(main.join(".git/info/exclude"), "*.secret\n").unwrap();
-        fs::write(from_topic.join("local.secret"), "ignored but valuable").unwrap();
-        assert!(repo.remove(&from_topic, &state).await.is_err());
-        fs::remove_file(from_topic.join("local.secret")).unwrap();
+        fs::write(main.join(".git/info/exclude"), "*.secret\ntarget/\n").unwrap();
+        fs::write(from_topic.join("local.secret"), b"ignored but valuable").unwrap();
+        fs::create_dir(from_topic.join("target")).unwrap();
+        fs::write(from_topic.join("target/output"), b"123").unwrap();
+        assert!(repo.remove(&clean, &state, None).await.is_err());
+        let ignored = repo.review_removal(&from_topic, &state).await.unwrap();
+        let files = &ignored.changes;
+        assert_eq!(files.len(), 2);
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path == Path::new("target") && f.bytes == Some(3))
+        );
         fs::write(from_topic.join("dirty"), "important").unwrap();
-        assert!(repo.remove(&from_topic, &state).await.is_err());
+        assert!(repo.remove(&ignored, &state, None).await.is_err());
         assert_eq!(fs::read(from_topic.join("dirty")).unwrap(), b"important");
-        fs::remove_file(from_topic.join("dirty")).unwrap();
-        command(
-            &main,
-            &["worktree".as_ref(), "lock".as_ref(), from_topic.as_os_str()],
+        let review = repo.review_removal(&from_topic, &state).await.unwrap();
+        assert!(
+            review
+                .changes
+                .iter()
+                .any(|f| f.status == *b"??" && f.path == Path::new("dirty"))
         );
-        assert!(repo.remove(&from_topic, &state).await.is_err());
-        command(
-            &main,
-            &[
-                "worktree".as_ref(),
-                "unlock".as_ref(),
-                from_topic.as_os_str(),
-            ],
-        );
-        command(&from_topic, &["checkout", "--detach"]);
-        assert!(repo.remove(&from_topic, &state).await.is_err());
-        command(
-            &from_topic,
-            &[
-                "checkout",
-                from_topic.file_name().unwrap().to_str().unwrap(),
-            ],
-        );
-        repo.remove(&from_topic, &state).await.unwrap();
+        repo.remove(&review, &state, None).await.unwrap();
         assert!(!from_topic.exists());
         assert!(
             Repo::read(&main, &state)
@@ -603,6 +708,32 @@ mod tests {
                 .iter()
                 .any(|b| Some(b.as_os_str()) == from_topic.file_name())
         );
+    }
+
+    #[tokio::test]
+    async fn review_protects_nested_checkouts_and_flags_incomplete_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let parent = root.join("parent");
+        let nested = parent.join("nested");
+        command(root, &["init", "--template=", "-b", "main"]);
+        command(root, &["commit", "--allow-empty", "-m", "initial"]);
+        command(root, &["worktree", "add", "parent"]);
+        let repo = Repo::read(root, root).await.unwrap();
+        command(&parent, &["worktree", "add", "nested"]);
+        assert!(repo.review_removal(&parent, root).await.is_err());
+        std::os::unix::fs::symlink("missing", nested.join(".gitignore")).unwrap();
+        let review = repo.review_removal(&nested, root).await.unwrap();
+        assert!(review.warning.is_some());
+        assert!(
+            review
+                .changes
+                .iter()
+                .any(|f| f.path == Path::new(".gitignore"))
+        );
+        repo.remove(&review, root, None).await.unwrap();
+        assert!(!nested.exists());
+        assert!(parent.exists());
     }
 
     #[tokio::test]

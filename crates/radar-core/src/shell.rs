@@ -116,6 +116,7 @@ enum Read<'a> {
     AfterWrite,
 }
 struct Process {
+    cwd: PathBuf,
     output: SharedOutput,
     stdin: Option<tokio::sync::Mutex<Weak<Async<FileDescriptor>>>>,
     runtime: tokio::runtime::Handle,
@@ -354,6 +355,9 @@ impl Shell {
             .workdir
             .map(|p| self.cwd.join(p))
             .unwrap_or_else(|| self.cwd.clone());
+        let cwd = cwd
+            .canonicalize()
+            .with_context(|| format!("Cannot open command directory {}", cwd.display()))?;
         let shell = args
             .shell
             .unwrap_or_else(|| std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()));
@@ -378,7 +382,7 @@ impl Shell {
             })?;
             let mut cmd = CommandBuilder::new(shell);
             cmd.args([flag, &args.cmd]);
-            cmd.cwd(cwd);
+            cmd.cwd(&cwd);
             cmd.env("TERM", "xterm-256color");
             let master_fd = pair
                 .master
@@ -418,6 +422,7 @@ impl Shell {
                 state.1.notify_waiters();
             });
             Arc::new(Process {
+                cwd,
                 output,
                 stdin: Some(tokio::sync::Mutex::new(Arc::downgrade(&pty))),
                 runtime: self.runtime.clone(),
@@ -427,7 +432,7 @@ impl Shell {
             let _runtime = self.runtime.enter();
             let mut child = tokio::process::Command::new(shell)
                 .args([flag, &args.cmd])
-                .current_dir(cwd)
+                .current_dir(&cwd)
                 .process_group(0)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -452,6 +457,7 @@ impl Shell {
                 state.1.notify_waiters();
             });
             Arc::new(Process {
+                cwd,
                 output,
                 stdin: None,
                 runtime: self.runtime.clone(),
@@ -612,6 +618,13 @@ impl Shell {
             .expect("process lock")
             .values()
             .any(|p| p.is_running())
+    }
+    pub(crate) fn running_in(&self, path: &Path) -> bool {
+        self.processes
+            .lock()
+            .expect("process lock")
+            .values()
+            .any(|p| p.cwd.starts_with(path) && p.is_running())
     }
     pub(crate) fn stop_running_commands(&self) -> impl Future<Output = Result<()>> + use<> {
         let running: Vec<_> = self

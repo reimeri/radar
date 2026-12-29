@@ -206,8 +206,6 @@ impl App {
                     } else if self.right_panel == Some(RightPanel::Worktrees) {
                         let action = if self.worktrees.bases {
                             worktrees::Action::Bases
-                        } else if self.worktrees.confirm.is_some() {
-                            worktrees::Action::CancelRemove
                         } else {
                             worktrees::Action::Panel
                         };

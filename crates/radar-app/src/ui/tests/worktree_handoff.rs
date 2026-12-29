@@ -270,13 +270,11 @@ async fn removing_an_idle_checkout_keeps_the_chat_readable_but_prevents_send() {
     dispatch(&mut app, Message::Worktree(Action::Panel)).await;
     dispatch(&mut app, Message::Worktree(Action::Row(path.clone()))).await;
     dispatch(&mut app, Message::Worktree(Action::AskRemove(path.clone()))).await;
-    assert_eq!(app.worktrees.confirm.as_ref(), Some(&path));
-    assert!(path.is_dir(), "confirmation must precede removal");
-    dispatch(
-        &mut app,
-        Message::Worktree(Action::Run(Operation::Remove(path.clone()))),
-    )
-    .await;
+    assert!(matches!(app.modal, Some(Modal::Worktree(_))));
+    dispatch(&mut app, Message::Dismiss).await;
+    assert!(path.is_dir(), "cancellation must leave the checkout intact");
+    dispatch(&mut app, Message::Worktree(Action::AskRemove(path.clone()))).await;
+    dispatch(&mut app, Message::Confirm).await;
     assert!(!path.exists());
     dispatch(&mut app, Message::Select(id.clone())).await;
     assert_eq!(app.editor.text(), "keep this draft");
@@ -288,6 +286,123 @@ async fn removing_an_idle_checkout_keeps_the_chat_readable_but_prevents_send() {
     assert_eq!(saved.draft.text, "keep this draft");
     assert_eq!(saved.entries.len(), 1);
     assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn stop_and_review_waits_for_the_checkout_and_requires_a_new_confirmation() {
+    let mut app = app();
+    let repo = repo_fixture();
+    let path = repo.path().join("busy");
+    git(
+        repo.path(),
+        &["worktree", "add", "-b", "busy", path.to_str().unwrap()],
+    );
+    stored_session(&mut app, path.clone()).await;
+    let h = app.harness.clone().unwrap();
+    let busy = h.get(app.selected.as_ref().unwrap()).unwrap();
+    dispatch(&mut app, Message::Worktree(Action::Panel)).await;
+    let db = rusqlite::Connection::open(h.store.root().join("sessions.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    h.start(&busy.id, Settings::default()).unwrap();
+    let mut changes = h.subscribe();
+    dispatch(&mut app, Message::Worktree(Action::AskRemove(path.clone()))).await;
+    assert!(matches!(
+        app.modal,
+        Some(Modal::Worktree(worktree_removal::Dialog::Stop { .. }))
+    ));
+    let stop = app.update(Message::Confirm);
+    while busy.status() != ConversationStatus::Stopping {
+        changes.changed().await.unwrap();
+    }
+    std::fs::write(path.join("last-edit"), "keep").unwrap();
+    db.execute_batch("ROLLBACK").unwrap();
+    drain(&mut app, stop).await;
+    assert!(!busy.is_executing());
+    let Some(Modal::Worktree(worktree_removal::Dialog::Remove { review, .. })) = &app.modal else {
+        panic!("missing post-stop confirmation: {:?}", app.error);
+    };
+    assert!(
+        review
+            .changes
+            .iter()
+            .any(|f| f.path == Path::new("last-edit"))
+    );
+    dispatch(&mut app, Message::Dismiss).await;
+    assert_eq!(std::fs::read(path.join("last-edit")).unwrap(), b"keep");
+}
+
+#[tokio::test]
+async fn locked_current_checkout_can_preserve_detached_work_before_removal() {
+    let mut app = app();
+    let repo = repo_fixture();
+    let path = repo.path().join("demo");
+    git(
+        repo.path(),
+        &["worktree", "add", "--detach", path.to_str().unwrap()],
+    );
+    git(&path, &["commit", "--allow-empty", "-m", "detached work"]);
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    git(&path, &["worktree", "lock", "--reason", "demo", "."]);
+    stored_session(&mut app, path.clone()).await;
+    type_message(&mut app, "keep my draft").await;
+    dispatch(&mut app, Message::Worktree(Action::Panel)).await;
+    let ask = Message::Worktree(Action::AskRemove(path.clone()));
+    dispatch(&mut app, ask.clone()).await;
+    let Some(Modal::Worktree(worktree_removal::Dialog::Remove { review, backup })) = &app.modal
+    else {
+        panic!("missing review");
+    };
+    assert_eq!(review.tree.lock.as_deref(), Some("demo"));
+    assert_eq!(review.unreferenced, 1);
+    assert!(*backup);
+    dispatch(&mut app, Message::ModalInput("main".into())).await;
+    dispatch(&mut app, Message::Confirm).await;
+    assert!(app.error.is_some());
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+    dispatch(&mut app, Message::ErrorDismiss).await;
+    dispatch(&mut app, ask).await;
+    dispatch(&mut app, Message::ModalInput("backup/demo".into())).await;
+    dispatch(&mut app, Message::Confirm).await;
+    assert!(!path.exists(), "{:?}", app.error);
+    assert_eq!(git(repo.path(), &["rev-parse", "backup/demo"]), head);
+    send_current(&mut app).await;
+    assert!(app.error.is_some());
+    assert_eq!(app.editor.text(), "keep my draft");
+}
+
+#[tokio::test]
+async fn forgetting_a_missing_worktree_does_not_remove_a_returning_folder() {
+    let mut app = app();
+    let repo = repo_fixture();
+    let path = repo.path().join("offline");
+    let moved = repo.path().join("moved");
+    git(
+        repo.path(),
+        &["worktree", "add", "-b", "field", path.to_str().unwrap()],
+    );
+    std::fs::rename(&path, &moved).unwrap();
+    dispatch(&mut app, Message::Create(repo.path().into())).await;
+    dispatch(&mut app, Message::Worktree(Action::Panel)).await;
+    let ask = Message::Worktree(Action::AskRemove(path.clone()));
+    dispatch(&mut app, ask.clone()).await;
+    assert!(matches!(app.modal, Some(Modal::Worktree(_))));
+    std::fs::rename(&moved, &path).unwrap();
+    dispatch(&mut app, ask.clone()).await;
+    assert!(
+        matches!(&app.modal, Some(Modal::Worktree(worktree_removal::Dialog::Remove {review, ..})) if review.tree.available)
+    );
+    std::fs::write(path.join("returned"), "new").unwrap();
+    dispatch(&mut app, Message::Confirm).await;
+    assert!(app.error.is_some());
+    assert!(path.is_dir());
+    dispatch(&mut app, Message::ErrorDismiss).await;
+    std::fs::rename(&path, &moved).unwrap();
+    dispatch(&mut app, ask).await;
+    dispatch(&mut app, Message::Confirm).await;
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert!(!git(repo.path(), &["worktree", "list", "--porcelain"]).contains("refs/heads/field"));
+    assert!(moved.join(".git").exists());
+    git(repo.path(), &["rev-parse", "field"]);
 }
 
 #[tokio::test]

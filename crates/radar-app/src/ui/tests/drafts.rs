@@ -233,6 +233,7 @@ async fn multiple_file_drops_are_ordered_and_cannot_leak_into_another_session() 
 #[tokio::test]
 async fn new_session_draft_follows_projects_but_not_existing_sessions() {
     let mut app = app();
+    let second_project = tempfile::tempdir().unwrap();
     let h = app.harness.as_ref().unwrap().clone();
     dispatch(&mut app, Message::Create(PathBuf::from("/project-one"))).await;
     send_current(&mut app).await;
@@ -245,7 +246,7 @@ Then implement the fix.";
     type_message(&mut app, message).await;
     dispatch(&mut app, Message::SessionModel(ASTRA.id.into())).await;
     dispatch(&mut app, Message::SessionEffort("high".into())).await;
-    dispatch(&mut app, Message::Create(PathBuf::from("/project-two"))).await;
+    dispatch(&mut app, Message::Create(second_project.path().into())).await;
     assert_eq!(app.editor.text(), message);
     assert_eq!(app.current().unwrap().model, app.catalog.settings.model);
     assert_eq!(
@@ -264,7 +265,7 @@ Then implement the fix.";
     assert_eq!(app.editor.text(), "Existing conversation follow-up");
     dispatch(&mut app, Message::New).await;
     assert!(app.current().is_none());
-    dispatch(&mut app, Message::Create(PathBuf::from("/project-two"))).await;
+    dispatch(&mut app, Message::Create(second_project.path().into())).await;
     assert_eq!(app.editor.text(), message);
     dispatch(&mut app, Message::SaveDraft).await;
     assert_eq!(h.store.load_new_draft().unwrap(), app.new_draft);
@@ -273,7 +274,7 @@ Then implement the fix.";
     send_current(&mut app).await;
     let id = app.selected.as_ref().unwrap();
     let saved = h.store.load_session(id).unwrap();
-    assert_eq!(saved.project, Path::new("/project-two"));
+    assert_eq!(saved.project, second_project.path());
     assert_eq!(saved.effort, "low");
     let users: Vec<_> = saved
         .entries

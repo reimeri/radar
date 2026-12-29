@@ -838,14 +838,12 @@ impl Harness {
         self.make_conversation(session, true);
         Ok(id)
     }
-    fn check_workspace(&self, workspace: &std::path::Path) -> Result<()> {
-        if !workspace.is_dir() {
-            anyhow::ensure!(
-                !workspace.starts_with(self.store.root().canonicalize()?.join("worktrees")),
-                "The worktree at {} is missing. Restore the checkout to continue this chat or start a new session in another worktree.",
-                workspace.display()
-            );
-        }
+    fn check_workspace(workspace: &std::path::Path) -> Result<()> {
+        anyhow::ensure!(
+            workspace.is_dir(),
+            "The workspace at {} is unavailable. Your draft is unchanged. Check the folder or start a session in another checkout.",
+            workspace.display()
+        );
         Ok(())
     }
 
@@ -871,7 +869,7 @@ impl Harness {
             return self.send(&session.id, submission, message, settings);
         }
         crate::send_trace::phase("prepare submission");
-        self.check_workspace(&session.project)?;
+        Self::check_workspace(&session.project)?;
         let naming_message = session.needs_title().then(|| message.clone());
         message.tagged_files = crate::file_tags::capture(
             &session.project,
@@ -958,7 +956,7 @@ impl Harness {
         if snapshot.child.is_some() {
             bail!("Continue child sessions through spawn_subagent in their parent");
         }
-        self.check_workspace(&snapshot.project)?;
+        Self::check_workspace(&snapshot.project)?;
         let (mut message, answered_question) = match source {
             Submission::Composer(message) => (message, None),
             Submission::Answer { request, answers } => {

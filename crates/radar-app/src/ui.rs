@@ -33,6 +33,7 @@ mod smoke;
 mod streaming;
 mod theme_picker;
 mod welcome;
+mod worktree_removal;
 mod worktrees;
 
 use account_limits::{ResetCheck, ResetState};
@@ -435,6 +436,7 @@ enum Modal {
         error: Option<String>,
     },
     StopCommandsAndFile(String, FilingKind),
+    Worktree(worktree_removal::Dialog),
     Logout,
     UseReset(String),
     Quit,
@@ -1668,7 +1670,6 @@ impl App {
                             | worktrees::Action::Row(_)
                             | worktrees::Action::Copy(_)
                             | worktrees::Action::AskRemove(_)
-                            | worktrees::Action::CancelRemove
                             | worktrees::Action::Run(_)
                     )
                     | Message::ViewOriginal(..)
@@ -3512,6 +3513,7 @@ impl App {
             return Task::none();
         }
         match self.modal.clone() {
+            Some(Modal::Worktree(dialog)) => return self.confirm_worktree(dialog),
             Some(Modal::AddProject) => {
                 let Some(path) = self.project_to_add() else {
                     return Task::none();

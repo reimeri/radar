@@ -30,6 +30,19 @@ attributes or external filters can change the reported line count. Those
 are reasons to invalidate or bypass cached counts, not reasons to treat a
 failed scan as a clean repository.
 
+In **Panels → Worktrees**, use **⋯ → Remove worktree** on any linked checkout,
+including the current one. The primary checkout isn't removable. Move or
+remove nested checkouts first. Removal permanently deletes the folder but
+keeps branches, chat history and drafts. **Forget worktree** removes a
+missing checkout's Git registration, not files on disk.
+
+Radar offers to stop sessions using the checkout before reviewing files.
+This includes commands launched with a working directory inside it, not
+arbitrary external processes. Stopping never confirms removal. Review the
+scrollable list, copy out anything valuable and, for detached commits, choose
+whether to save them on a branch. A failed or incomplete scan warns that
+changes may be missing. Radar checks the worktree again before removal.
+
 **Before removing a worktree**, back up any edits to files marked
 `assume-unchanged` or `skip-worktree`. [Radar](../../crates/radar-app/src/worktrees.rs)
 checks `git status` for changes, including untracked and ignored files, but

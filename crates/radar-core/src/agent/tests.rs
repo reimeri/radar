@@ -416,6 +416,34 @@ fn start_lingering_command(c: &Conversation) {
 }
 
 #[test]
+fn running_command_keeps_its_explicit_worktree_busy_until_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = Harness::new(Store::open(dir.path().join("state")).unwrap(), vec![]).unwrap();
+    let main = dir.path().join("main");
+    let linked = dir.path().join("linked");
+    std::fs::create_dir(&main).unwrap();
+    std::fs::create_dir(&linked).unwrap();
+    crate::test_support::fifo(&linked.join("hold"));
+    let c = h.insert(Session::new(main.clone(), &Settings::default()));
+    let shell = c.code.shell();
+    shell
+        .exec(
+            serde_json::from_value(json!({
+                "cmd":"cat hold", "workdir":"../linked", "login":false, "yield_time_ms":0
+            }))
+            .unwrap(),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert!(c.is_executing_in(&main));
+    assert!(c.is_executing_in(&linked));
+    assert!(!c.is_executing_in(&dir.path().join("other")));
+    h.stop(&c.id);
+    shell.runtime().block_on(shell.settled());
+    assert!(!c.is_executing_in(&linked));
+}
+
+#[test]
 fn filing_confirms_only_lingering_commands_in_the_clicked_session() {
     for kind in [FilingKind::Settled, FilingKind::Deferred] {
         let dir = tempfile::tempdir().unwrap();

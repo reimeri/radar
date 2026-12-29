@@ -375,6 +375,14 @@ impl Conversation {
         self.is_turn_active() || self.code.is_executing()
     }
 
+    pub fn is_executing_in(&self, path: &std::path::Path) -> bool {
+        if self.session().project.starts_with(path) {
+            self.is_executing()
+        } else {
+            self.code.shell().running_in(path)
+        }
+    }
+
     pub fn idle_body(&self) -> bool {
         let state = self.state();
         state.residency != Residency::Evicted

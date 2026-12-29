@@ -1,6 +1,7 @@
 use super::Message::Worktree as msg;
+use super::worktree_removal::Dialog;
 use super::*;
-use crate::worktrees::{Checkout, Repo};
+use crate::worktrees::{Checkout, Removal, Repo};
 use iced::widget::column;
 
 #[derive(Default)]
@@ -9,7 +10,6 @@ pub(super) struct State {
     pub slow_popup_load: bool,
     pub bases: bool,
     row: Option<PathBuf>,
-    pub(super) confirm: Option<PathBuf>,
     pub retry: Option<(PathBuf, PathBuf)>,
     pub repo: Option<Result<Arc<Repo>, String>>,
     generation: u64,
@@ -28,7 +28,9 @@ pub enum Action {
     Row(PathBuf),
     Copy(PathBuf),
     AskRemove(PathBuf),
-    CancelRemove,
+    Backup(bool),
+    OpenFolder(PathBuf),
+    ViewSession(String),
     Run(Operation),
     Done(String, Result<Outcome, String>),
 }
@@ -37,6 +39,7 @@ pub enum Action {
 pub enum Outcome {
     Opened(PathBuf),
     Created { path: PathBuf, origin: PathBuf },
+    Reviewed(Arc<Removal>),
     Removed(PathBuf),
 }
 
@@ -44,7 +47,8 @@ pub enum Outcome {
 pub enum Operation {
     Open(PathBuf),
     Create(OsString),
-    Remove(PathBuf),
+    Review(PathBuf),
+    Remove(Arc<Removal>, Option<String>),
 }
 
 impl App {
@@ -53,7 +57,9 @@ impl App {
         self.worktrees.repo = None;
         self.worktrees.slow_popup_load = false;
         self.worktrees.row = None;
-        self.worktrees.confirm = None;
+        if matches!(self.modal, Some(Modal::Worktree(_))) {
+            self.modal = None;
+        }
         self.worktrees.cursor = 0;
         let generation = self.worktrees.generation;
         let Some((s, h)) = self.current().zip(self.harness.as_ref()) else {
@@ -109,11 +115,37 @@ impl App {
                         Some(path)
                     }
                     Ok(Outcome::Opened(path)) => Some(path),
+                    Ok(Outcome::Reviewed(review)) => {
+                        if self.current().is_some_and(|s| s.id == id)
+                            && self.right_panel == Some(RightPanel::Worktrees)
+                            && self.modal.is_none()
+                            && !self.close_requested
+                            && !self.closing
+                        {
+                            let backup = review.unreferenced > 0;
+                            if backup {
+                                self.modal_input = format!("backup/{:.7}", review.tree.head);
+                            }
+                            self.modal = Some(Modal::Worktree(Dialog::Remove { review, backup }));
+                        }
+                        return Task::none();
+                    }
                     Ok(Outcome::Removed(path)) => {
-                        if !self.sessions.iter().any(|s| s.project == path)
+                        if !self.sessions.iter().any(|s| s.project.starts_with(&path))
                             && self.catalog.worktree_origins.remove(&path).is_some()
                         {
                             self.save_catalog();
+                        }
+                        if self.current().is_some_and(|s| s.project.starts_with(&path)) {
+                            self.set_right_panel(None);
+                            self.worktrees.repo = None;
+                            if self.draft_session.is_some()
+                                && !self.close_requested
+                                && !self.closing
+                            {
+                                self.select(Selection::Picker);
+                            }
+                            return Task::none();
                         }
                         None
                     }
@@ -155,19 +187,28 @@ impl App {
             RetryLoad => return self.load_worktrees(),
             Bases => {
                 self.worktrees.bases = !self.worktrees.bases;
-                self.worktrees.confirm = None;
                 self.worktrees.row = None;
             }
             Row(path) => {
-                self.worktrees.confirm = None;
                 self.worktrees.row = (self.worktrees.row.as_ref() != Some(&path)).then_some(path);
             }
             Copy(path) => {
                 self.worktrees.row = None;
                 return iced::clipboard::write(path.display().to_string());
             }
-            AskRemove(path) => self.worktrees.confirm = Some(path),
-            CancelRemove => self.worktrees.confirm = None,
+            AskRemove(path) => return self.ask_remove_worktree(path),
+            Backup(value) => {
+                if let Some(Modal::Worktree(Dialog::Remove { backup, .. })) = &mut self.modal {
+                    *backup = value;
+                }
+            }
+            OpenFolder(path) => {
+                return Task::perform(open_in_file_manager(path), Message::External);
+            }
+            ViewSession(id) => {
+                self.modal = None;
+                self.select(Selection::Session(id));
+            }
             Run(op) => {
                 let Some((s, h)) = self.current().zip(self.harness.as_ref()) else {
                     return Task::none();
@@ -193,16 +234,19 @@ impl App {
                             .create(&base)
                             .await
                             .map(|path| Outcome::Created { path, origin }),
-                        Operation::Remove(path) => {
-                            if checkout_busy(&h, &path) {
+                        Operation::Review(path) => review_after_stop(&h, &repo, &path)
+                            .await
+                            .map(Outcome::Reviewed),
+                        Operation::Remove(review, backup) => {
+                            if checkout_busy(&h, &review.tree.path) {
                                 Err(anyhow::anyhow!(
-                                    "A running session is using {}.",
-                                    path.display()
+                                    "A session started working in {}. Review the worktree again.",
+                                    review.tree.path.display()
                                 ))
                             } else {
-                                repo.remove(&path, h.store.root())
+                                repo.remove(&review, h.store.root(), backup.as_deref())
                                     .await
-                                    .map(|()| Outcome::Removed(path))
+                                    .map(|()| Outcome::Removed(review.tree.path.clone()))
                             }
                         }
                     };
@@ -382,7 +426,7 @@ impl App {
                 if t.path == repo.current {
                     badges.push("This session");
                 }
-                if t.locked {
+                if t.lock.is_some() {
                     badges.push("Locked");
                 }
                 if !t.available {
@@ -437,38 +481,20 @@ impl App {
                             .on_press(msg(Action::Copy(t.path.clone())))
                             .style(theme::text_button),
                     );
-                    if enabled
-                        && t.removable_from(&repo.current)
-                        && self
-                            .harness
-                            .as_ref()
-                            .is_some_and(|h| !checkout_busy(h, &t.path))
-                    {
-                        if self.worktrees.confirm.as_ref() == Some(&t.path) {
-                            rows = rows
-                                .push(
-                                    text(format!(
-                                        "Remove {}? Its branch, chat history and drafts stay. Chats using this folder cannot send until it is restored.",
-                                        t.path.display()
-                                    ))
-                                    .size(13),
-                                )
-                                .push(
-                                    row![
-                                        theme::cancel("Cancel").on_press(msg(Action::CancelRemove)),
-                                        theme::action("Remove").style(theme::danger).on_press(msg(
-                                            Action::Run(Operation::Remove(t.path.clone()))
-                                        ))
-                                    ]
-                                    .spacing(8),
-                                );
+                    if !t.primary {
+                        let label = if t.available {
+                            "Remove worktree…"
                         } else {
-                            rows = rows.push(
-                                theme::button(Icon::Trash2.label("Remove worktree…", 13.))
-                                    .on_press(msg(Action::AskRemove(t.path.clone())))
-                                    .style(theme::danger_text),
-                            );
-                        }
+                            "Forget worktree…"
+                        };
+                        rows = rows.push(
+                            theme::button(Icon::Trash2.label(label, 13.))
+                                .on_press_maybe(
+                                    (enabled && self.sending.is_empty())
+                                        .then(|| msg(Action::AskRemove(t.path.clone()))),
+                                )
+                                .style(theme::danger_text),
+                        );
                     }
                 }
                 rows = rows.push(widget::rule::horizontal(1));
@@ -499,7 +525,19 @@ impl App {
 }
 
 fn checkout_busy(h: &Harness, path: &Path) -> bool {
-    h.all()
-        .iter()
-        .any(|c| c.is_executing() && c.view().project.starts_with(path))
+    h.all().iter().any(|c| c.is_executing_in(path))
+}
+
+async fn review_after_stop(h: &Harness, repo: &Repo, path: &Path) -> anyhow::Result<Arc<Removal>> {
+    let mut changes = h.subscribe();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while checkout_busy(h, path) {
+            let _ = tokio::time::timeout(Duration::from_millis(50), changes.changed()).await;
+        }
+    })
+    .await
+    .context("Work is still stopping. Nothing was removed. Wait for it to finish and try again.")?;
+    repo.review_removal(path, h.store.root())
+        .await
+        .map(Arc::new)
 }
