@@ -25,11 +25,16 @@ description: Review a database schema migration before it ships.
 Read the proposed migration and check whether existing rows remain valid.
 ```
 
-Use lowercase letters, digits and hyphens for the name. Names can repeat: the
-picker shows a person icon for personal skills or a folder icon for repo skills,
-followed by the identifier and description. Hover over the icon to see the scope.
-Symlinked skill folders are supported. Radar reads local skills; it does not
-install packages, register new tools or execute anything during discovery.
+Use lowercase letters, digits and hyphens for the name. Radar skips a skill
+and reports a discovery warning if the YAML front matter exceeds 64 KiB,
+the description is blank or the optional `agents/openai.yaml` is malformed.
+
+Names can repeat. The picker shows a person icon for personal skills or a
+folder icon for repo skills, followed by the identifier and description.
+Hover over the icon to see the scope.
+Symlinks to the same `SKILL.md` give one skill multiple identifiers, not
+separate picker entries. Radar reads local skills; it does not install
+packages, register new tools or execute anything during discovery.
 
 ## How to use a skill
 

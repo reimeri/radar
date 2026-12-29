@@ -18,6 +18,10 @@ Compare @src/main.rs with @"docs/design notes.md"
 A literal \@not-a-tag and an email@example.com are not attachments.
 ```
 
+End a tag with whitespace or the end of the message. In `@src/main.rs,` the
+comma is part of the filename; in `@"design notes.md".` the period makes the
+quoted tag invalid.
+
 Quoted names support `\"`, `\\`, `\n`, `\r`, `\t`, and `\xHH`. Unicode can be entered
 directly. Byte escapes preserve non-UTF-8 Unix filenames without replacing bytes.
 Autocomplete writes the appropriate representation. A standalone `@` is not an

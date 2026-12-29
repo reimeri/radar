@@ -49,8 +49,12 @@ or use **Show source** for an SVG.
 - **SVG:** view the static diagram or its source. If rendering fails, readable
   source is still available. External image references and scripts are not run.
 - **CSV and TSV:** scroll a table or switch to its raw source. Quoted delimiters,
-  escaped quotes and multiline fields are supported. Large tables and text
-  files show a labeled sample; the file on disk is unchanged.
+  escaped quotes and multiline fields are supported. Tables show at most
+  100 rows and 24 columns from the source sample.
+
+Text, code, Markdown, table source and SVG source previews show at most the
+first 64 KiB. **Show source** doesn't bypass this limit. Radar labels partial
+previews and leaves the file on disk unchanged.
 
 Click a sent attachment's file row to preview its captured snapshot, even if
 the original has moved. **Open in default app** opens the whole file, including

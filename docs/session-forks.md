@@ -8,6 +8,11 @@ The prompt text and attachments start in the new session's composer.
 Keep an original [file tag](file-tags.md) to reuse its captured bytes,
 remove it to omit the file, or add a new tag to attach another workspace file.
 
+Forking a [questionnaire](questionnaires.md) reply puts the questions, answers
+and attachments in an ordinary draft, not a new questionnaire. Review the
+text before sending: `@` file tags and [`$` skill mentions](skills.md) that
+were literal in the reply can now attach files or include skill instructions.
+
 Open **Panels → Forks** to see related conversations. Pin Forks for direct access from the rail. Clicking
 the fork count beneath a prompt opens the same tree and highlights the branches
 that started at that prompt. The panel stays open as you switch within the family
@@ -32,3 +37,6 @@ A fork starts with the transcript and model context from **before** the
 selected prompt, including earlier fork points. Later context compaction
 doesn't change those points. The new session has its own copy of the
 inherited history, so forking a long chat can take additional disk space.
+
+The model, reasoning effort and Fast setting come from the source session
+**at the time you fork**, not when you sent the selected prompt.

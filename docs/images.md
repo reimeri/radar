@@ -88,6 +88,12 @@ content(await tools.video_understanding__video_view({
 }));
 ```
 
+One call may cover only part of the interval. If the first text block's JSON
+includes `next_cursor`, pass its value as `cursor` with the same reference and
+settings to get the next page. Request subsequent pages in new cells to
+stay within the [64-item media buffer](code-mode.md#working-within-runtime-limits)
+for images and audio clips combined.
+
 ## Native audio
 
 With **GPT-6.3 Astra**, drop, paste or [tag](file-tags.md) a WAV, MP3, M4A,
@@ -96,6 +102,9 @@ interrupts the speaker, and when?” Radar sends the original recording inline,
 including any embedded metadata, not a transcription. Switching to Astra also
 sends eligible recordings still in the conversation context.
 
+Radar checks attached and tagged files for audio only if the extension is
+`.wav`, `.mp3`, `.m4a`, `.ogg`, `.opus` or `.webm`. Recordings with another
+extension or none at all aren't sent as native audio.
 Radar uses FFmpeg's `ffprobe` to identify audio and exclude video tracks.
 Nix supplies it. With the AppImage, install FFmpeg and coreutils (`timeout`) on the host.
 If inspection fails, the file stays available as a snapshot; check the attachment tooltip

@@ -25,10 +25,13 @@ the page and stops its off-screen painting; it does not reload the document.
 **⋯ → Close tab** discards the page. Pages are not restored after quitting
 Radar. Background tabs still consume memory and can run site JavaScript.
 
-- **Project login** shares cookies and site storage between sessions of the
-  same project, including its Git worktrees. Persistent cookies survive an
-  Radar restart subject to the site's expiry rules. This isn't a password
-  manager, and Radar doesn't import a desktop browser profile.
+- **Project login** shares cookies and site storage across the project's
+  sessions and Radar-managed worktrees. For independently opened worktrees,
+  Radar uses Git to match the same relative folder across checkouts. If Git
+  is missing or can't list the worktrees, Radar uses the folder's canonical
+  path instead, so logins can appear missing. Persistent cookies survive a
+  Radar restart subject to the site's expiry rules. Radar doesn't manage
+  passwords or import a desktop browser profile.
 - To test a separate account, choose **⋯ → Login: project… → Use isolated login**. This replaces the current page with a blank
   in-memory browser context. Its site data disappears when the tab closes.
   The session remembers the isolation choice.
@@ -48,9 +51,10 @@ clipboard transfers are not part of this integration.
 ## Agent interface
 
 Only a main conversation gets `tools.browser`. There is no tab selector,
-profile-cookie export, or remote debugging port. Coordinates
-for input are relative to the last screenshot in **image pixels**, including
-on fractionally scaled displays. Navigation returns when dispatched, not when
+profile-cookie export, or remote debugging port. Input coordinates use the
+**current viewport's image pixels**, including on fractionally scaled displays.
+Take a new screenshot after a viewport size or scale change before clicking
+or scrolling by coordinates. Navigation returns when dispatched, not when
 the web app has finished rendering. A screenshot wakes a hidden tab for a
 fresh paint and hides it again.
 
@@ -80,7 +84,10 @@ the tab discards the override.
 await tools.browser({ action: "viewport", width: 390, height: 844 });
 await tools.browser({ action: "wait", role: "button", name: "Menu" });
 const tree = await tools.browser({ action: "inspect" });
-// For a large page, read tree.snapshot_file instead (complete JSON in /tmp).
+if (tree.snapshot_file) {
+  text(tree);
+  exit();
+}
 const menu = tree.nodes.find((n) => n.role === "button" && n.name === "Menu");
 await tools.browser({ action: "click", ref: menu.ref });
 await tools.browser({ action: "wait", role: "link", name: "Guide" });
@@ -92,10 +99,11 @@ await tools.browser({ action: "viewport", mode: "fit" });
   with depth, role, accessible name, and relevant states. Text-field values
   and editable contents aren't exported. Labels and ordinary visible text
   still come from the page; this is not a secret scanner. Iframe contents
-  are out of scope; use the screenshot and coordinates there. Large snapshots
-  return `snapshot_file` and `bytes` instead of `nodes`. The private file holds
-  the complete JSON snapshot. If saving fails, look for `warning` alongside
-  the inline nodes.
+  are out of scope; use the screenshot and coordinates there. Snapshots over
+  40,000 bytes return `snapshot_file` and `bytes` instead of `nodes`. In that
+  case the example stops so you can look up the button's `ref` in the saved
+  JSON and continue from `click` in a new cell. If saving fails, look for
+  `warning` alongside the inline nodes.
 - **Click by ref** activates the referenced HTML element; **fill** takes
   `ref` and `text`, replaces the contents of an editable text input, textarea
   or contenteditable, and dispatches input/change events. These are semantic

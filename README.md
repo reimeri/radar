@@ -10,7 +10,7 @@ Radar generally aims to support all the features of codex and generally follows 
 - Native rust executable (uses [iced](https://github.com/iced-rs/iced) under the hood)
   - Extremely fast
   - Light on system resources
-- Very light base system instructions (~100 tokens)
+- Short base instructions
 - Code mode with essential tools
   - [Shell and file editing](docs/code-mode.md)
   - [Async questionnaires](docs/questionnaires.md)
@@ -26,7 +26,7 @@ Radar generally aims to support all the features of codex and generally follows 
 - Markdown and LaTeX rendering, with syntax highlighting for language-tagged code blocks
 - [File previews](docs/file-previews.md) for audio, PDF, text/code, Markdown, images, SVG, and CSV
 - Image rendering from local and remote files
-- Git worktrees for parallel sessions
+- [Git worktrees](docs/adr/0003-workspace.md#git-status-and-worktrees) for parallel sessions
 - Skill support
 - Durable sessions which allow resuming even after a crash
 
@@ -44,8 +44,8 @@ chmod +x Radar-*-x86_64.AppImage
 ./Radar-*-x86_64.AppImage
 ```
 
-For audio and video analysis, install FFmpeg (`ffprobe`, `ffmpeg`) and coreutils (`timeout`).
-For playback and dictation, install PipeWire tools (`pw-play`, `pw-record`).
+Install FFmpeg (`ffprobe`, `ffmpeg`) for media analysis and playback, coreutils
+(`timeout`) for analysis, and PipeWire tools (`pw-play`, `pw-record`) for playback and dictation.
 For PDF previews, the AppImage uses the system’s Poppler utilities
 (`poppler-utils` on Debian/Ubuntu/Fedora, `poppler` on Arch).
 

@@ -34,16 +34,17 @@ before the matching `ActionInvoked` signal, Radar submits it to the compositor f
 surface. **The compositor decides whether to raise or focus the window.** If
 there is no token or `xdg_activation_v1` is unavailable, Radar requests
 informational attention instead. It does not force focus or open another window.
-Deleted, answered, stopped and superseded notifications cannot navigate to stale
-work. Desktops without notification action support still display the notification.
+Clicks on superseded alerts, resolved questions or deleted sessions are ignored.
+Desktops without notification action support still display the notification.
 
 ## Lifecycle and delivery
 
 Radar uses `org.freedesktop.Notifications` on the session bus. Each
 conversation has at most one current notification. A new reason replaces
-the previous one. Radar withdraws notifications for resolved questions,
-resumed or deleted sessions and conversations brought into focus, where
-the desktop supports withdrawal.
+the previous one. Stopping or resuming a turn clears completion and error
+alerts, not a pending question. Where supported, Radar withdraws cleared
+alerts and those for resolved questions, deleted sessions and conversations
+brought into focus.
 
 If delivery fails, Radar reports the problem and retries still-actionable
 events without stopping the agent. Check the desktop notification service

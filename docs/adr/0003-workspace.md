@@ -30,9 +30,12 @@ attributes or external filters can change the reported line count. Those
 are reasons to invalidate or bypass cached counts, not reasons to treat a
 failed scan as a clean repository.
 
-[Worktree management](../../crates/radar-app/src/worktrees.rs) has higher
-stakes than display. Status may hide ignored or index-flagged files, and a
-failed checkout can leave real files behind. Radar checks for hidden work
-before removal and doesn't adopt an existing directory or recursively undo a
-partial checkout. A checkout failure after branch creation isn't necessarily
-a name collision.
+**Before removing a worktree**, back up any edits to files marked
+`assume-unchanged` or `skip-worktree`. [Radar](../../crates/radar-app/src/worktrees.rs)
+checks `git status` for changes, including untracked and ignored files, but
+doesn't check those index flags. Git can report a clean worktree and remove
+it **along with those edits**.
+
+A failed checkout can leave real files behind. Radar doesn't adopt an existing
+directory or recursively undo a partial checkout. A checkout failure after
+branch creation isn't necessarily a name collision.

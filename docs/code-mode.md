@@ -135,10 +135,12 @@ These are current [cell](../crates/radar-core/src/code_mode.rs) and
   64 running commands. Collect finished cells with `wait` to free cell slots.
   Commands release their slot on exit once output has drained; unread results
   stay available through `write_stdin` with the original session ID.
-  A wait of up to 300 seconds limits how long
-  the caller blocks, not how long a command can run.
-- Yield or finish the cell after 64 media emissions to deliver the batch
-  before emitting more.
+- A wait of up to 300 seconds limits how long the caller blocks. Separately,
+  `exec_command` caps an explicit `timeout_ms` at 24 hours (86,400,000 ms)
+  and kills the process group on expiry. Omit it for no command timeout.
+- A cell can buffer 64 media items at a time. `yield_control()` signals that
+  output is ready but doesn't wait for the caller to collect it. For larger
+  batches, finish the cell and emit the next batch in a new cell.
 
 ## Output and cancellation
 

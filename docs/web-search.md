@@ -105,12 +105,18 @@ JavaScript receives text. The transcript also keeps the request timestamp
 and result metadata, including source links beyond those displayed. URLs
 with embedded credentials aren't clickable. These details and any response
 diagnostics aren't added to model context. Radar redacts its access and
-refresh tokens.
+refresh tokens from diagnostic response bodies, **not** from successful
+result text or metadata.
 
-Long results follow the [code-mode output rules](code-mode.md#output-and-cancellation).
-If the HTTP response is too large to parse, the transcript records the
-path and exact size of the complete redacted response instead. Temporary
-files can disappear during OS cleanup.
+Radar requests up to 10,000 output tokens from the backend. If the result
+text exceeds 40,000 characters, JavaScript receives a notice with the path
+and byte count of the complete text instead. Increasing the
+[cell output budget](code-mode.md#output-and-cancellation) doesn't change
+this limit.
+
+If the HTTP body exceeds 8 MiB, the call fails without parsing it. The
+transcript details give the path and exact size of the complete redacted
+response. Temporary files can disappear during OS cleanup.
 
 A definite first 401 allows one OAuth refresh and retry. Radar doesn't
 automatically replay connection failures, rate limits, server errors or

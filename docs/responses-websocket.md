@@ -88,12 +88,17 @@ should upload the original image; a new image must still be uploaded when added.
 
 ## Transient provider failures
 
-Before any generated output, Radar retries server errors and overloads on a
-fresh socket. These share the five-retry budget and exponential backoff used
-for HTTP 429 and 5xx responses. Radar recognizes `server_error`,
-`internal_server_error`, `server_overloaded`, `server_is_overloaded` and
+Before any generated output, Radar retries transient failures on a fresh
+socket. Connection errors, upgrade timeouts, HTTP 429 and 5xx responses,
+server errors and overloads share a budget of five retries. Delays double
+from one second unless a numeric `Retry-After` specifies a delay in seconds,
+capped at 30 seconds. Radar skips HTTP retries for `insufficient_quota`,
+`invalid_request_error` and `audio_too_large`.
+
+Radar recognizes `server_error`, `internal_server_error`,
+`server_overloaded`, `server_is_overloaded` and
 `overloaded`. With no code, it also recognizes ChatGPT's standard overload and
-retryable processing-error messages. Explicit quota exhaustion is not retried.
+retryable processing-error messages.
 An incomplete response alone is not a reason to retry.
 
 Once generation begins, even a reasoning summary counts as output. A transient

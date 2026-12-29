@@ -42,8 +42,9 @@ without capturing the event, so the same click also activates the underlying
 control. Presses on the selector itself remain captured to close without reopening.
 The app's context menus and model/reasoning selector use the same policy through
 `pointer_input::dismiss_layer`; modal dialogs deliberately remain blocking.
-The `settings_dropdown_outside_click_activates_controls` regression exercises
-controls on both sides of the selector in widget traversal order.
+To check the patch, open a Settings dropdown and click another control.
+The same click should close the menu and activate the control. Repeat with
+controls before and after the dropdown in widget traversal order.
 
 markdown-table-wrap.patch divides the full chat viewport width evenly among the
 Markdown table columns, even when all cells are short. Below eight ems of text

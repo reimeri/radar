@@ -25,7 +25,9 @@ filters. Project, model and agent filters carry across the three tabs.
   sessions ranked by the selected metric. Select a day to see its hours and
   sessions, then select it again to return to the whole month. Use the month
   arrows to browse, or click the month to return to the current month.
-- **Performance** shows completed turn durations and tool statistics.
+- **Performance** uses completed turns for the duration histogram, median
+  and 90th percentile. **Longest turns** also lists running, stopped, failed
+  and interrupted turns. Tool statistics appear separately.
   Expand a turn to see model, tool and subagent timing and jump to the
   conversation. Overlapping agents contribute separately to total work time.
 

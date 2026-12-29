@@ -29,7 +29,8 @@ in-memory UI drafts, not saved answers.
   message or starting or stopping agent work. Menus, dialogs, search and side
   panels handle Esc first.
 - Submitting or dismissing leaves the ordinary composer draft alone.
-  Answer text is literal, not composer file tags or skill mentions.
+  Answer text is literal. File tags and skill mentions can take effect if you
+  later [fork the reply](session-forks.md) and send it from the composer.
   Attachments follow their answer in chat and in the agent message.
   If saving fails, the panel retains the draft for retry.
 

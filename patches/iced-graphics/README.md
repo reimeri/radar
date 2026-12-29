@@ -119,5 +119,5 @@ as the destination. When it skipped an empty layer, later primitives could
 therefore be drawn with that empty layer’s unrelated scissor. In Radar, the
 composer can open an underline clip but paint nothing while the marked word
 is being typed. The Settings gear could then be clipped out while the ring
-in the base layer was still visible. The regression
-`typing_a_marked_word_keeps_the_settings_gear_visible` renders both frames.
+in the base layer was still visible. To check the fix, place the caret in
+an underlined word and type. The gear should stay visible inside the ring.
