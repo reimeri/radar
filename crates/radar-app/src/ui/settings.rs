@@ -705,6 +705,12 @@ impl App {
                 "Restore last session",
                 theme::switch(appearance.resume_last).on_toggle(Message::Resume)
             ),
+            rule::horizontal(1),
+            self.preference_row(
+                "Predict next message",
+                theme::switch(appearance.predict_next_message)
+                    .on_toggle(Message::PredictionsEnabled)
+            ),
             space().height(8),
             section("APPEARANCE"),
             row![text("Theme").size(14).width(Fill), self.theme_button()]

@@ -585,7 +585,8 @@ impl Conversation {
         });
     }
 
-    pub(super) fn finish_parent(&self, has_children: bool) -> Option<Turn> {
+    pub(super) fn finish_parent(&self, harness: &Arc<Harness>) -> Option<Turn> {
+        let has_children = harness.active_children(&self.id) != 0;
         self.update(|state| {
             let Phase::Finishing { outcome, restart } = &mut state.phase else {
                 unreachable!("parent checkpoint completed");
@@ -609,6 +610,7 @@ impl Conversation {
                     session.updated = crate::store::now();
                     self.notifications
                         .publish(session, notifications::Kind::Finished);
+                    harness.predict_next_message(session);
                 }
                 _ => {}
             }

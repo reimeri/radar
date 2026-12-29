@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 pub(super) struct Draft {
     message: UserMessage,
@@ -164,6 +165,7 @@ impl App {
         self.update_composer_draft(change);
     }
     pub(super) fn update_composer_draft(&mut self, change: spellcheck::Recheck) {
+        self.dismiss_prediction();
         self.imports.last_paste = None;
         if self.active_questionnaire.is_none() {
             self.spellcheck.draft.update(&self.editor, Some(change));
@@ -192,6 +194,7 @@ impl App {
         }
     }
     pub(super) fn attachment_changed(&mut self) {
+        self.dismiss_prediction();
         self.imports.last_paste = None;
         self.attachment_epoch += 1;
         if self.draft_session.is_some() {
@@ -332,6 +335,31 @@ impl App {
     pub(super) fn file_completion_enabled(&self) -> bool {
         self.composer_available() && !self.imports.text_paste_pending()
     }
+    pub(super) fn dismiss_prediction(&self) {
+        if let (Some(h), Some(id)) = (&self.harness, &self.selected) {
+            h.dismiss_prediction(id);
+        }
+    }
+
+    pub(super) fn can_show_prediction(&self) -> bool {
+        self.current_session
+            .as_ref()
+            .is_some_and(|s| s.activity == Activity::Idle)
+            && self.playback.is_none()
+            && self.composer_available()
+            && self.editor.is_empty()
+            && self.attachments.is_empty()
+            && !self.composer_importing()
+            && !self.file_completion.is_open()
+    }
+
+    pub(super) fn visible_prediction(&self) -> Option<Prediction> {
+        if !self.can_show_prediction() {
+            return None;
+        }
+        self.harness.as_ref()?.prediction(self.selected.as_deref()?)
+    }
+
     pub(super) fn composer_editor<'a>(
         &'a self,
         owner: &'a str,
@@ -351,6 +379,23 @@ impl App {
             .spellcheck
             .enabled
             .then_some(&self.spellcheck.draft);
+        let prediction = self.visible_prediction();
+        let mut min_height = COMPOSER_MIN_LINES as f32 * line_height;
+        let mut wrapping = text::Wrapping::default();
+        let placeholder = match &prediction {
+            Some(p) => {
+                let hint = format!("{}    ⇥ Tab", p.text);
+                let lane = (self.center_dimensions().1 - 2. * self.chat_inset())
+                    .min(self.catalog.settings.chat_width);
+                let width = (lane - crate::growing_editor::editor_padding().x()).max(1.);
+                wrapping = text::Wrapping::WordOrGlyph;
+                min_height =
+                    min_height.max(text_bounds(&hint, size, line_height, width, wrapping).height);
+                Cow::Owned(hint)
+            }
+            None if running => Cow::Borrowed("Steer the agent…"),
+            None => Cow::Borrowed("Message Radar…"),
+        };
         let editor = text_editor(&self.editor)
             .on_context_menu(move |point| {
                 crate::growing_editor::editor_menu(
@@ -370,11 +415,8 @@ impl App {
                 },
             )
             .style(theme::transparent_editor)
-            .placeholder(if running {
-                "Steer the agent…"
-            } else {
-                "Message Radar…"
-            })
+            .placeholder(placeholder)
+            .wrapping(wrapping)
             .on_action(Message::Editor)
             .key_binding(move |event| {
                 if self.composer_dictation().is_some() {
@@ -390,10 +432,10 @@ impl App {
                     .then(|| self.file_completion.binding(&event))
                     .flatten()
                     .map(|message| text_editor::Binding::Custom(Message::FileCompletion(message)))
-                    .or_else(|| composer_key_binding(owner, event))
+                    .or_else(|| composer_key_binding(owner, prediction.as_ref(), event))
             })
             .line_height(iced::widget::text::LineHeight::Absolute(line_height.into()))
-            .min_height(COMPOSER_MIN_LINES as f32 * line_height)
+            .min_height(min_height)
             .max_height(
                 COMPOSER_MAX_LINES as f32 * line_height + 2. * crate::growing_editor::PADDING,
             )

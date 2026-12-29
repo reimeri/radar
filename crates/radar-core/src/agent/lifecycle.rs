@@ -143,6 +143,7 @@ impl Harness {
                 c.mark_deleted();
             }
             self.provider.discard_continuation(id);
+            self.dismiss_prediction(id);
             self.browser.forget(id);
             self.notifications.clear(id);
             self.conversations

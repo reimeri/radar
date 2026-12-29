@@ -218,27 +218,64 @@ async fn image_paste_preserves_composer_focus_across_attachment_changes() {
     }
 }
 
+fn composer_tab(
+    owner: &str,
+    modifiers: keyboard::Modifiers,
+    prediction: Option<&Prediction>,
+) -> Message {
+    let key = keyboard::Key::Named(keyboard::key::Named::Tab);
+    let Some(text_editor::Binding::Custom(message)) = composer_key_binding(
+        owner,
+        prediction,
+        text_editor::KeyPress {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Tab),
+            modifiers,
+            text: None,
+            status: text_editor::Status::Focused { is_hovered: false },
+        },
+    ) else {
+        panic!("expected composer Tab binding")
+    };
+    message
+}
+
+#[tokio::test]
+async fn tab_inserts_only_a_current_prediction_into_an_empty_draft() {
+    let mut app = app();
+    let root = app.smoke_dir.clone().unwrap();
+    stored_session(&mut app, root).await;
+    let id = app.current().unwrap().id.clone();
+    let prediction = Prediction {
+        text: Arc::new("Check the parser λ".into()),
+        cancel: CancellationToken::new(),
+    };
+    let tab = |owner: &str| composer_tab(owner, keyboard::Modifiers::NONE, Some(&prediction));
+    dispatch(&mut app, tab("another session")).await;
+    assert!(app.editor.is_empty());
+    dispatch(&mut app, tab(&id)).await;
+    assert_eq!(app.composer_message().text, *prediction.text);
+    assert!(app.current().unwrap().entries.is_empty());
+    dispatch(&mut app, Message::ComposerHistory(Direction::Undo)).await;
+    assert!(app.editor.is_empty());
+
+    type_message(&mut app, "My draft").await;
+    dispatch(&mut app, tab(&id)).await;
+    assert_eq!(app.editor.text(), "My draft");
+    dispatch(&mut app, Message::ComposerHistory(Direction::Undo)).await;
+    assert!(app.editor.is_empty());
+    let pending = tab(&id);
+    prediction.cancel.cancel();
+    dispatch(&mut app, pending).await;
+    assert!(app.editor.is_empty());
+}
+
 #[tokio::test]
 async fn composer_tabs_indent_at_caret_or_across_selection_as_one_edit() {
     use text_editor::{Cursor, Position};
 
-    let tab = |modifiers| {
-        let key = keyboard::Key::Named(keyboard::key::Named::Tab);
-        let Some(text_editor::Binding::Custom(message)) = composer_key_binding(
-            "fixture",
-            text_editor::KeyPress {
-                key: key.clone(),
-                modified_key: key,
-                physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Tab),
-                modifiers,
-                text: None,
-                status: text_editor::Status::Focused { is_hovered: false },
-            },
-        ) else {
-            panic!("expected composer Tab binding")
-        };
-        message
-    };
+    let tab = |modifiers| composer_tab("fixture", modifiers, None);
     let mut app = app();
     let root = app.smoke_dir.clone().unwrap();
     dispatch(&mut app, Message::Create(root)).await;

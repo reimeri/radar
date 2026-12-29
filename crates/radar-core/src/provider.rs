@@ -17,6 +17,15 @@ pub(crate) use websocket::TurnRouting;
 
 const MAX_TRANSIENT_RETRIES: u8 = 5;
 
+const PREDICTION_PROMPT: &str = r#"Predict the next message the user is most likely to send in this conversation.
+Write one short line from the user's perspective, matching their language, tone and brevity.
+Predict what they would naturally type, not what you think they should do.
+Do not invent new tasks, repeat completed work, assume approval of consequential actions, answer the message or call tools.
+If there is no clear likely next message, return a null suggestion.
+
+Return only JSON matching this schema:
+{"type":"object","properties":{"suggestion":{"type":["string","null"]}},"required":["suggestion"],"additionalProperties":false}"#;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetryStatus {
     Reconnecting {
@@ -243,6 +252,27 @@ impl Provider {
         }
         Ok(title.to_owned())
     }
+    pub(crate) async fn predict_next_message(
+        &self,
+        mut session: Session,
+        instructions: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>> {
+        let mut body = Self::turn_request(&session, instructions);
+        let model = crate::models::model(&session.model).expect("current model");
+        if model.id != crate::models::LUNA.id {
+            session.effort = model.efforts[0].into();
+            session.prepare_effort();
+        }
+        let input = body["input"].as_array_mut().expect("request input");
+        input.extend(session.input.iter().map(crate::project_guidance::wire_item));
+        input.push(json!({"type":"message","role":"user","content":PREDICTION_PROMPT}));
+        let response = self
+            .request(&session.id, body, None, None, cancel, &|_| {})
+            .await?;
+        prediction_text(&response.output)
+    }
+
     pub(crate) async fn compact(
         &self,
         session: &Session,
@@ -405,6 +435,21 @@ pub(crate) fn final_text(output: &[Value]) -> String {
         .flat_map(item_text_parts)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn prediction_text(output: &[Value]) -> Result<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct Prediction {
+        suggestion: Option<String>,
+    }
+    if output.iter().any(is_tool_call) {
+        return Ok(None);
+    }
+    let prediction: Prediction = serde_json::from_str(&generated_text(output)?)?;
+    Ok(prediction
+        .suggestion
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && !s.contains(char::is_control)))
 }
 
 fn generated_text(output: &[Value]) -> Result<String> {
@@ -740,6 +785,23 @@ impl ResponseStream<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn predictions_require_a_single_line_and_no_tool_calls() -> Result<()> {
+        let answer = |text: &str| {
+            json!({"type":"message","role":"assistant",
+            "content":[{"type":"output_text","text":text}]})
+        };
+        for value in [Value::Null, json!("   "), json!("Do this\nThen that")] {
+            let reply = answer(&json!({"suggestion":value}).to_string());
+            assert!(prediction_text(&[reply])?.is_none());
+        }
+        assert!(prediction_text(&[answer("Plain text")]).is_err());
+        let text = answer(r#"{"suggestion":"Check the diff"}"#);
+        let call = json!({"type":"function_call","name":"exec","call_id":"c","arguments":"{}"});
+        assert!(prediction_text(&[text, call])?.is_none());
+        Ok(())
+    }
+
     async fn fixture(
         replies: impl IntoIterator<Item = (u16, String), IntoIter: Send + 'static>,
     ) -> (

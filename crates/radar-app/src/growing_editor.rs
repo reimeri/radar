@@ -66,7 +66,7 @@ struct GrowingEditor<'a, Message, H: Highlighter> {
     scroll_lines: fn(&Message) -> Option<i32>,
 }
 
-fn editor_padding() -> iced::Padding {
+pub(crate) fn editor_padding() -> iced::Padding {
     iced::Padding::new(PADDING).right(scrollbar::GUTTER + theme::SCROLLBAR_EDGE_INSET)
 }
 

@@ -22,6 +22,7 @@ Radar generally aims to support all the features of codex and generally follows 
   - [Subagents](docs/subagents.md)
 - [File tags](docs/file-tags.md) and [pasted or dropped attachments](docs/images.md#attach-files-to-chat)
 - Voice dictation
+- [Next-message predictions](docs/responses-websocket.md#next-message-predictions) (Tab to accept, Esc to dismiss)
 - Spell checking
 - Markdown and LaTeX rendering, with syntax highlighting for language-tagged code blocks
 - [File previews](docs/file-previews.md) for audio, PDF, text/code, Markdown, images, SVG, and CSV

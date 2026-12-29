@@ -83,6 +83,7 @@ impl Harness {
     }
 
     fn launch_turn(self: &Arc<Self>, conversation: Arc<Conversation>, turn: conversation::Turn) {
+        self.dismiss_prediction(&conversation.id);
         let conversation::Turn {
             generation,
             settings,
@@ -141,7 +142,7 @@ impl Harness {
                             drop(writer);
                             let (_library, family) = h.admit(&c.id);
                             let _coordinator = family.lock().expect("family lifecycle");
-                            if let Some(next) = c.finish_parent(h.active_children(&c.id) != 0) {
+                            if let Some(next) = c.finish_parent(&h) {
                                 h.launch_turn(c, next);
                             }
                         }
@@ -166,6 +167,7 @@ impl Harness {
             "Wait for session activity to finish before compacting"
         );
         let (generation, cancel) = conversation.begin_compaction(settings)?;
+        self.dismiss_prediction(id);
         let harness = self.clone();
         let runtime = self.runtime.as_ref().expect("live runtime");
         let activity = conversation.activity_guard(generation);
@@ -205,7 +207,7 @@ impl Harness {
     ) -> Result<String> {
         let credentials = self.auth.token(None).await?;
         let account = credentials.account_id.or(credentials.email);
-        let (cwd, profile, persistent) = conversation.edit(|s| {
+        let workspace = conversation.edit(|s| {
             if s.context_account != account && s.context_account.is_some() {
                 s.consume_pending();
                 s.input = plaintext_context(s).into();
@@ -218,14 +220,9 @@ impl Harness {
                 ));
             }
             s.context_account = account;
-            (
-                s.project.clone(),
-                s.child.as_ref().map(|child| child.profile),
-                s.effort == crate::models::PERSISTENT,
-            )
+            s.project.clone()
         });
         conversation.save_async().await?;
-        let workspace = cwd.clone();
         let home = self.home.clone();
         let (project_guidance, catalog) = tokio::select! {
             _ = cancel.cancelled() => bail!("Turn cancelled"),
@@ -236,21 +233,25 @@ impl Harness {
                 ))
             }) => result.context("Project context worker")??,
         };
-        conversation.edit(|s| {
+        Ok(conversation.edit(|s| {
             s.prepare_effort();
-            if !persistent {
+            if s.effort != crate::models::PERSISTENT {
                 crate::project_guidance::Fragment::Clock.apply(&mut s.input, None);
             }
             crate::project_guidance::Fragment::Skills.apply(&mut s.input, catalog.as_deref());
             crate::project_guidance::Fragment::Project
                 .apply(&mut s.input, project_guidance.as_deref());
-        });
+            Self::instructions(s)
+        }))
+    }
+
+    pub(super) fn instructions(session: &Session) -> String {
         let mut instructions = format!(
             "You are Codex, a coding agent sharing the user's workspace: {}.\n",
-            cwd.display()
+            session.project.display()
         );
-        if let Some(profile) = profile {
-            instructions.push_str(profile.instructions());
+        if let Some(child) = &session.child {
+            instructions.push_str(child.profile.instructions());
         } else {
             instructions.push_str(
                 "Follow the user's goal and corrections through to completion. Work through recoverable failures. \
@@ -263,10 +264,10 @@ impl Harness {
             instructions.push_str("For larger changes, run a review subagent on the diff and address its findings before handoff.\n");
             instructions.push_str(crate::questionnaire::INSTRUCTIONS);
         }
-        if persistent {
+        if session.effort == crate::models::PERSISTENT {
             instructions.push_str(persistent::INSTRUCTIONS);
         }
-        Ok(instructions)
+        instructions
     }
 
     async fn run(

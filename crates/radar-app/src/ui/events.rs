@@ -203,6 +203,8 @@ impl App {
                         return self.browser_action(browser::Action::EndFind);
                     } else if let Some(close_search) = close_search {
                         return self.update_inner(close_search);
+                    } else if self.visible_prediction().is_some() {
+                        self.dismiss_prediction();
                     } else if self.right_panel == Some(RightPanel::Worktrees) {
                         let action = if self.worktrees.bases {
                             worktrees::Action::Bases

@@ -99,6 +99,8 @@ async fn dismissing_settings_discards_drafts_but_keeps_saved_values() {
         dispatch(&mut app, Message::ModelContext(ASTRA.id, "invalid".into())).await;
         dispatch(&mut app, Message::Threshold("42".into())).await;
         dispatch(&mut app, Message::ApiKey("unsaved-key".into())).await;
+        let predictions = !app.catalog.settings.predict_next_message;
+        dispatch(&mut app, Message::PredictionsEnabled(predictions)).await;
         dispatch(&mut app, Message::Font(19.)).await;
         assert_eq!(app.catalog.settings.models[model].fast, saved_fast);
 
@@ -113,6 +115,7 @@ async fn dismissing_settings_discards_drafts_but_keeps_saved_values() {
         assert_eq!(app.settings.font_size, 19.);
         let saved = app.harness.as_ref().unwrap().store.load().unwrap().0;
         assert_eq!(saved.settings.models[model].fast, saved_fast);
+        assert_eq!(saved.settings.predict_next_message, predictions);
         assert_eq!(saved.settings.font_size, 19.);
     }
 }

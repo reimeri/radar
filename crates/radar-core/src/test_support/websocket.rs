@@ -138,9 +138,11 @@ pub async fn streaming_server() -> (
                         return;
                     }
                     loop {
-                        let Some(batch) = events.recv().await else {
-                            return;
+                        let batch = tokio::select! {
+                            batch = events.recv() => batch,
+                            _ = ws.next() => return,
                         };
+                        let Some(batch) = batch else { return };
                         if !send(&mut ws, 200, &batch).await {
                             return;
                         }

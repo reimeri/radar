@@ -54,7 +54,7 @@ change invalidates continuation. The next request sends full current input.
 An explicit stale-ID rejection before output permits one full-input retry. Likewise, if a reused
 connection is already dead or hits its lifetime limit before output, Radar opens a fresh
 socket and sends the full input once, without spending a turn recovery attempt.
-Titles and compaction use separate full-input requests and cannot advance the
+Titles, predictions and compaction use separate full-input requests and cannot advance the
 agent's chain. For a drop *during* generation see
 [tool execution and recovery](code-mode.md#early-execution-and-recovery);
 the provider does not simply resend a request that may have caused side effects.
@@ -140,6 +140,22 @@ This uses local fixtures, not a live subscription.
 The [reasoning guide](https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation)
 specifies that the response echoes the request-level effort, not the effective
 effort. The fixture checks the request sequence, not live model acceptance or speed.
+
+## Next-message predictions
+
+After a chat finishes, Radar can suggest a follow-up in the empty composer.
+Press **Tab** to insert it as an editable draft, or **Esc** to dismiss it.
+Radar never sends a suggestion automatically. Suggestions stay in memory
+across chat switches, not across restarts.
+
+This uses an extra model request for each completed chat, including background
+chats, and may count toward usage limits. Turn it off under **Settings →
+General → Predict next message** to cancel pending requests and clear suggestions.
+
+Radar replays the conversation on a separate socket with the same model, tools,
+instructions and prompt cache key. It appends a lower effort update where
+supported and asks for a JSON suggestion or null. It never runs tools from
+this response or adds the prediction exchange to the conversation.
 
 ## Persistent mode
 

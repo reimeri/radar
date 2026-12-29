@@ -143,7 +143,12 @@ pub struct Settings {
     pub font_size: f32,
     pub chat_width: f32,
     pub resume_last: bool,
+    #[serde(default = "predictions_enabled")]
+    pub predict_next_message: bool,
     pub hide_working_sessions: bool,
+}
+fn predictions_enabled() -> bool {
+    true
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -161,6 +166,7 @@ impl Default for Settings {
             font_size: 15.,
             chat_width: 900.,
             resume_last: true,
+            predict_next_message: predictions_enabled(),
             hide_working_sessions: false,
         }
     }

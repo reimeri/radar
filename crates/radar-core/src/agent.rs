@@ -7,6 +7,8 @@ pub use lifecycle::DeletionCommitted;
 mod naming;
 pub mod notifications;
 pub(crate) mod persistent;
+mod prediction;
+pub use prediction::Prediction;
 pub mod subagents;
 mod turn;
 use crate::{
@@ -130,6 +132,7 @@ pub struct Harness {
     pub browser: Arc<crate::browser::Browser>,
     home: Option<std::path::PathBuf>,
     notifications: Arc<notifications::Notifications>,
+    predictions: Mutex<prediction::Predictions>,
     changes: tokio::sync::watch::Sender<()>,
     run_changes: tokio::sync::watch::Sender<()>,
     pub store: Store,
@@ -185,6 +188,7 @@ impl Harness {
         let browser = crate::browser::Browser::new(store.clone())?;
         Ok(Arc::new_cyclic(|weak| Self {
             notifications: Arc::new(notifications::Notifications::default()),
+            predictions: Mutex::default(),
             browser,
             home,
             image_client,
@@ -1025,6 +1029,7 @@ impl Harness {
     }
     pub fn stop_all(&self) {
         let _library = self.library.write().expect("library lock");
+        self.clear_predictions();
         let families: Vec<_> = {
             let mut registry = self.families.lock().expect("family registry");
             registry.stopped_by_default = true;

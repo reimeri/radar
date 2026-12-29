@@ -69,6 +69,7 @@ use radar_core::CancellationToken;
 use radar_core::{
     agent::{
         Activity, ConversationSnapshot, ConversationStatus, FilingAction, FilingOutcome, Harness,
+        Prediction,
         subagents::{ChildStatus, Profile, RunInfo, RunKey},
     },
     auth::{
@@ -558,6 +559,7 @@ pub enum Message {
     Questionnaire(String, questionnaire::Message),
     QuestionResolved(String, Result<(), String>),
     ComposerEnter(String),
+    AcceptPrediction(String, Prediction),
     Send(String),
     ToggleSettings,
     ShowPanelMenu,
@@ -600,6 +602,7 @@ pub enum Message {
     ChatWidth(f32),
     Resume(bool),
     HideWorking(bool),
+    PredictionsEnabled(bool),
     AddProject,
     Browse,
     ProjectPicker(add_project::Action),
@@ -705,6 +708,7 @@ impl App {
             let (catalog, sessions, mut warnings) = store.load().map_err(|e| format!("{e:#}"))?;
             let draft = store.load_new_draft().map_err(|e| format!("{e:#}"))?;
             let harness = Harness::new(store, sessions).map_err(|e| format!("{e:#}"))?;
+            harness.set_predictions_enabled(catalog.settings.predict_next_message);
             warnings.extend_from_slice(&harness.startup_warnings);
             Ok::<_, String>((harness, catalog, draft, warnings))
         })();
@@ -1679,6 +1683,7 @@ impl App {
                     | Message::ComposerHistory(_)
                     | Message::DeletePreviousWord
                     | Message::ComposerEnter(_)
+                    | Message::AcceptPrediction(..)
                     | Message::Send(_)
                     | Message::Select(_)
                     | Message::New
@@ -1698,6 +1703,7 @@ impl App {
                     | Message::Font(_)
                     | Message::ChatWidth(_)
                     | Message::Resume(_)
+                    | Message::PredictionsEnabled(_)
                     | Message::HideWorking(_)
             )
         {
@@ -1726,6 +1732,7 @@ impl App {
                     | Message::Font(_)
                     | Message::ChatWidth(_)
                     | Message::Resume(_)
+                    | Message::PredictionsEnabled(_)
                     | Message::HideWorking(_)
             )
         {
@@ -1740,6 +1747,7 @@ impl App {
                     | Message::ComposerHistory(_)
                     | Message::DeletePreviousWord
                     | Message::ComposerEnter(_)
+                    | Message::AcceptPrediction(..)
                     | Message::Send(_)
                     | Message::SessionModel(_)
                     | Message::SessionEffort(_)
@@ -2644,6 +2652,16 @@ impl App {
                     self.spellcheck.draft.update(&self.editor, None);
                 }
             }
+            Message::AcceptPrediction(owner, prediction) => {
+                if self.selected.as_ref() == Some(&owner)
+                    && self.can_show_prediction()
+                    && !prediction.cancel.is_cancelled()
+                {
+                    return self.update_inner(Message::Editor(text_editor::Action::Edit(
+                        text_editor::Edit::Paste(prediction.text),
+                    )));
+                }
+            }
             Message::ComposerEnter(owner) => {
                 if self.current().is_some_and(|s| s.id == owner)
                     && self.composer_available()
@@ -2889,6 +2907,14 @@ impl App {
             Message::Resume(value) => {
                 self.settings.resume_last = value;
                 self.catalog.settings.resume_last = value;
+                self.save_catalog();
+            }
+            Message::PredictionsEnabled(value) => {
+                self.settings.predict_next_message = value;
+                self.catalog.settings.predict_next_message = value;
+                if let Some(h) = &self.harness {
+                    h.set_predictions_enabled(value);
+                }
                 self.save_catalog();
             }
             Message::HideWorking(value) => {
@@ -3651,6 +3677,7 @@ impl App {
                 {
                     self.error = Some("Stop running turns before signing out.".into());
                 } else if let Some(h) = &self.harness {
+                    h.clear_predictions();
                     let auth = h.auth.clone();
                     self.modal = None;
                     self.io_busy = true;
@@ -4706,19 +4733,35 @@ fn compact_tokens(tokens: u64) -> String {
     }
 }
 fn text_width(value: &str, size: f32) -> f32 {
+    text_bounds(
+        value,
+        size,
+        (size * 1.3).round(),
+        f32::INFINITY,
+        text::Wrapping::None,
+    )
+    .width
+}
+fn text_bounds(
+    value: &str,
+    size: f32,
+    line_height: f32,
+    width: f32,
+    wrapping: text::Wrapping,
+) -> Size {
     use iced::advanced::text::{Paragraph, Renderer};
     <iced::Renderer as Renderer>::Paragraph::with_text(iced::advanced::Text {
         content: value,
-        bounds: iced::Size::INFINITE,
+        bounds: Size::new(width, f32::INFINITY),
         size: size.into(),
-        line_height: text::LineHeight::Absolute((size * 1.3).round().into()),
+        line_height: text::LineHeight::Absolute(line_height.into()),
         font: iced::Font::DEFAULT,
         align_x: Default::default(),
         align_y: iced::alignment::Vertical::Top,
         shaping: text::Shaping::default(),
-        wrapping: text::Wrapping::None,
+        wrapping,
     })
-    .min_width()
+    .min_bounds()
 }
 fn footer_separator() -> Element<'static, Message> {
     text("·")
@@ -5128,6 +5171,7 @@ pub(crate) fn paste_shortcut(
 
 fn composer_key_binding(
     owner: &str,
+    prediction: Option<&Prediction>,
     event: text_editor::KeyPress,
 ) -> Option<text_editor::Binding<Message>> {
     if let Some(direction) = Direction::from_key_press(&event) {
@@ -5145,6 +5189,14 @@ fn composer_key_binding(
                 keyboard::Modifiers::NONE | keyboard::Modifiers::SHIFT
             )
         {
+            if event.modifiers.is_empty()
+                && let Some(prediction) = prediction
+            {
+                return Some(text_editor::Binding::Custom(Message::AcceptPrediction(
+                    owner.to_owned(),
+                    prediction.clone(),
+                )));
+            }
             let edit = if event.modifiers.shift() {
                 text_editor::Edit::Unindent
             } else {
