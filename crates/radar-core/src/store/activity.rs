@@ -516,6 +516,17 @@ mod tests {
         assert_eq!(week.remaining_at(at(4 * 24 * 60)), 42);
         assert_eq!(week.exhausted_ms(), None);
         assert!(history.forecast(Weekly, &limits, at(60)).is_none());
+        let next = AccountLimits {
+            five_hour: window(24, 180),
+            ..limits.clone()
+        };
+        let pending = history.forecast(FiveHour, &next, at(1)).unwrap();
+        assert_eq!((pending.observed_ms, pending.remaining), (at(0), 25));
+        store.record_limits("a", at(1), Some(&next))?;
+        let history = store.activity_report(&filter)?.limits;
+        let refreshed = history.forecast(FiveHour, &next, at(1)).unwrap();
+        assert_eq!((refreshed.observed_ms, refreshed.remaining), (at(1), 24));
+
         let reset = AccountLimits {
             five_hour: window(100, 301),
             ..limits.clone()

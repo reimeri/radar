@@ -114,7 +114,7 @@ pub(super) fn view<'a>(
     let mut body = column![
         row![title, controls].align_y(Center),
         chart,
-        forecast.map(|f| {
+        container(forecast.map(|f| {
             let (summary, reset, ink) = if let Some(at) = f.exhausted_ms() {
                 let summary = if f.remaining == 0 {
                     "0% remaining".to_owned()
@@ -133,12 +133,13 @@ pub(super) fn view<'a>(
                 )
             };
             row![
-                text(summary).size(12).color(ink).width(Fill),
+                tip(ellipsized_text(&summary, 12., Some(ink)), summary),
                 muted(reset).size(11)
             ]
             .align_y(Center)
             .spacing(6)
-        })
+        }))
+        .height(16)
     ]
     .spacing(6);
     if !series.events.is_empty() {

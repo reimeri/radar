@@ -102,7 +102,8 @@ impl LimitHistory {
         let (observed_ms, limits) = self.latest.as_ref()?;
         let observed_ms = *observed_ms;
         let reading = window.get(limits)?;
-        if window.get(live) != Some(reading) || !(0..=POLL_GAP_MS).contains(&(now_ms - observed_ms))
+        if window.get(live)?.resets_at != reading.resets_at
+            || !(0..=POLL_GAP_MS).contains(&(now_ms - observed_ms))
         {
             return None;
         }
