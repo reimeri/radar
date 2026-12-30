@@ -21,7 +21,7 @@ async fn sidebar_header_centers_only_favorites_and_opens_draft_in_clicked_projec
     let mut renderer = header_renderer();
     let create = {
         let mut ui = iced_runtime::UserInterface::build(
-            app.sidebar_header(),
+            pointer_input(app.sidebar_header(), false, app.chat_selection.clone()),
             iced::Size::new(346., 100.),
             iced_runtime::user_interface::Cache::new(),
             &mut renderer,
@@ -31,16 +31,26 @@ async fn sidebar_header_centers_only_favorites_and_opens_draft_in_clicked_projec
         let hidden = project_initials("not-starred");
         assert!(!bounds.labels.iter().any(|(text, _)| text == &hidden));
         let favorite = project_initials(&path.file_name().unwrap().to_string_lossy());
-        let messages = click_at(&mut ui, &mut renderer, bounds.label(&favorite).center());
-        assert!(matches!(messages.as_slice(), [Message::Create(p)] if p == &path));
+        let point = bounds.label(&favorite).center();
+        let messages = click_at(&mut ui, &mut renderer, point);
+        assert!(matches!(messages.as_slice(),
+            [Message::PickedProject(p, ProjectSource::Shortcut(badge))]
+                if p == &path && badge.contains(point)));
         messages.into_iter().next().unwrap()
     };
-    dispatch(&mut app, create).await;
+    dispatch(&mut app, create.clone()).await;
     assert_eq!(app.current().unwrap().project, path);
     assert!(app.selected.is_none());
     assert!(app.sessions.is_empty());
     dispatch(&mut app, Message::New).await;
     assert!(app.current().is_none());
+
+    let other = app.smoke_dir.clone().unwrap();
+    stored_session(&mut app, other).await;
+    dispatch(&mut app, create).await;
+    assert_eq!(app.current().unwrap().project, path);
+    assert!(app.selected.is_none());
+    assert_eq!(app.sessions.len(), 1);
 }
 
 #[tokio::test]
@@ -63,7 +73,7 @@ async fn sidebar_favorites_scroll_without_moving_header_controls() {
         .collect();
     let mut renderer = header_renderer();
     let mut ui = iced_runtime::UserInterface::build(
-        app.sidebar_header(),
+        pointer_input(app.sidebar_header(), false, app.chat_selection.clone()),
         iced::Size::new(160., 100.),
         iced_runtime::user_interface::Cache::new(),
         &mut renderer,
@@ -87,7 +97,9 @@ async fn sidebar_favorites_scroll_without_moving_header_controls() {
         .expect("new control")
         .center();
     assert!(
-        matches!(click_at(&mut ui, &mut renderer, first.center()).as_slice(), [Message::Create(p)] if p == Path::new("/alpha-first"))
+        matches!(click_at(&mut ui, &mut renderer, first.center()).as_slice(),
+            [Message::PickedProject(p, ProjectSource::Shortcut(badge))]
+                if p == Path::new("/alpha-first") && badge.contains(first.center()))
     );
     ui.update(
         &[iced::Event::Mouse(mouse::Event::WheelScrolled {
@@ -103,7 +115,9 @@ async fn sidebar_favorites_scroll_without_moving_header_controls() {
         favorites.center_y(),
     );
     assert!(
-        matches!(click_at(&mut ui, &mut renderer, scrolled_last).as_slice(), [Message::Create(p)] if p == Path::new("/zulu-last"))
+        matches!(click_at(&mut ui, &mut renderer, scrolled_last).as_slice(),
+            [Message::PickedProject(p, ProjectSource::Shortcut(badge))]
+                if p == Path::new("/zulu-last") && badge.contains(scrolled_last))
     );
     assert!(matches!(
         click_at(&mut ui, &mut renderer, search).as_slice(),

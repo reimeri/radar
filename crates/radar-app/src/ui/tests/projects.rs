@@ -251,7 +251,8 @@ async fn narrow_picker_keeps_add_and_project_names_clickable() {
             assert!(name.width > 0. && name.x + name.width <= size.width);
             assert!(
                 matches!(click_at(&mut ui, &mut renderer, name.center()).as_slice(),
-                [Message::PickedProject(project, source)] if project == &path && source.name.is_some_and(|r| r.contains(name.center())))
+                [Message::PickedProject(project, ProjectSource::Picker { name: Some(r), .. })]
+                    if project == &path && r.contains(name.center()))
             );
         }
         assert!(bounds.labels.iter().any(|(_, label)| {
@@ -344,14 +345,14 @@ async fn compact_project_rows_route_clicks_and_restore_stashed_projects() {
         &mut Vec::new(),
     );
     let picked = click_at(&mut ui, &mut renderer, folder.center() - offset);
-    let [Message::PickedProject(path, source)] = picked.as_slice() else {
+    let [Message::PickedProject(path, ProjectSource::Picker { badge, name })] = picked.as_slice()
+    else {
         panic!("unexpected picker action: {picked:?}");
     };
     assert_eq!(path, Path::new("/workspace-0/client"));
-    assert!(source.name.unwrap().contains(alpha.center() - offset));
+    assert!(name.unwrap().contains(alpha.center() - offset));
     assert!(
-        source
-            .badge
+        badge
             .unwrap()
             .contains(bounds.label(&project_initials("Alpha project")).center() - offset)
     );

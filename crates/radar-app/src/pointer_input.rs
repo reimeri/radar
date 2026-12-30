@@ -71,25 +71,30 @@ pub enum Press {
     Resize(bool),
     SessionMenu(String),
     ProjectMenu(std::path::PathBuf),
-    PickProject(std::path::PathBuf, Id, Id),
+    PickProject(std::path::PathBuf, Id, Option<Id>),
     SpellingMenu(crate::spellcheck::Target),
     TextMenu(crate::ui::text_menu::Target),
 }
 
 pub const PROJECT_PICKER: Id = Id::new("project-picker");
+pub const FAVORITE_PROJECTS: Id = Id::new("favorite-projects");
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ProjectSource {
-    pub badge: Option<Rectangle>,
-    pub name: Option<Rectangle>,
+#[derive(Debug, Clone, Copy)]
+pub enum ProjectSource {
+    Picker {
+        badge: Option<Rectangle>,
+        name: Option<Rectangle>,
+    },
+    Shortcut(Rectangle),
 }
 
 struct ProjectBounds {
-    badge: Id,
-    name: Id,
+    badge_id: Id,
+    name_id: Option<Id>,
     scroll: Vector,
     viewport: Rectangle,
-    source: ProjectSource,
+    badge: Option<Rectangle>,
+    name: Option<Rectangle>,
 }
 
 impl Operation for ProjectBounds {
@@ -105,21 +110,19 @@ impl Operation for ProjectBounds {
         offset: Vector,
         _: &mut dyn Scrollable,
     ) {
-        if id == Some(&PROJECT_PICKER) {
+        if id == Some(&PROJECT_PICKER) || id == Some(&FAVORITE_PROJECTS) {
             self.viewport = viewport;
             self.scroll = offset;
         }
     }
 
     fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
-        let visible = || {
-            let rect = bounds - self.scroll;
-            rect.is_within(&self.viewport).then_some(rect)
-        };
-        if id == Some(&self.badge) {
-            self.source.badge = visible();
-        } else if id == Some(&self.name) {
-            self.source.name = visible();
+        let Some(id) = id else { return };
+        let rect = bounds - self.scroll;
+        if id == &self.badge_id {
+            self.badge = (self.name_id.is_none() || rect.is_within(&self.viewport)).then_some(rect);
+        } else if Some(id) == self.name_id.as_ref() {
+            self.name = rect.is_within(&self.viewport).then_some(rect);
         }
     }
 }
@@ -335,19 +338,30 @@ impl Widget<Message, iced::Theme, iced::Renderer> for PointerInput<'_> {
                     _ => cursor.position().expect("press has a cursor position"),
                 };
                 match press {
-                    Press::PickProject(path, badge, name) => {
+                    Press::PickProject(path, badge_id, name_id) => {
                         let mut bounds = ProjectBounds {
-                            badge,
-                            name,
+                            badge_id,
+                            name_id,
                             scroll: Vector::ZERO,
                             viewport: Rectangle::default(),
-                            source: ProjectSource::default(),
+                            badge: None,
+                            name: None,
                         };
                         let (content, tree) = &mut *root.borrow_mut();
                         content
                             .as_widget_mut()
                             .operate(tree, layout, renderer, &mut bounds);
-                        Message::PickedProject(path, bounds.source)
+                        let source = if bounds.name_id.is_some() {
+                            ProjectSource::Picker {
+                                badge: bounds.badge,
+                                name: bounds.name,
+                            }
+                        } else if let Some(badge) = bounds.badge {
+                            ProjectSource::Shortcut(badge)
+                        } else {
+                            return Message::Create(path);
+                        };
+                        Message::PickedProject(path, source)
                     }
                     Press::Resize(right) => {
                         let drag = match event {

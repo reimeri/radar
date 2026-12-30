@@ -328,9 +328,11 @@ impl App {
                 .iter()
                 .filter(|p| p.favorite)
                 .map(|p| {
-                    theme::button(project_badge_named(&p.path, &p.name()))
+                    let id = widget::Id::unique();
+                    let badge = container(project_badge_named(&p.path, &p.name())).id(id.clone());
+                    theme::button(badge)
                         .padding(0)
-                        .on_press(Message::Create(p.path.clone()))
+                        .on_press(Message::Press(Press::PickProject(p.path.clone(), id, None)))
                         .style(theme::text_button)
                         .into()
                 }))
@@ -338,7 +340,7 @@ impl App {
             .align_y(iced::Center);
             container(
                 crate::scrollbar::horizontal(badges)
-                    .id("favorite-projects")
+                    .id(crate::pointer_input::FAVORITE_PROJECTS)
                     .direction(scrollable::Direction::Horizontal(
                         scrollable::Scrollbar::hidden(),
                     ))

@@ -2022,9 +2022,13 @@ impl App {
                         if let Some(notice) = notice {
                             self.notice = Some((notice, std::time::Instant::now()));
                         }
+                        let leaving_picker = self.current().is_none();
                         self.project_motion = match &selection {
-                            Selection::Draft(_, Some(source)) if self.current().is_none() => {
-                                Some(new_session::Motion::new(*source))
+                            Selection::Draft(_, Some(source))
+                                if leaving_picker
+                                    || matches!(source, ProjectSource::Shortcut(_)) =>
+                            {
+                                Some(new_session::Motion::new(*source, leaving_picker))
                             }
                             _ => None,
                         };
@@ -4255,18 +4259,11 @@ impl App {
             && session.child.is_none()
             && session.origin.is_none()
         {
-            container(
-                column![
-                    text("What are we building?").size(36).align_x(iced::Center),
-                    self.project_title(&session.project),
-                ]
-                .spacing(18)
-                .align_x(iced::Center),
-            )
-            .padding(24)
-            .center_x(Fill)
-            .center_y(Fill)
-            .into()
+            container(self.project_title(&session.project))
+                .padding(24)
+                .center_x(Fill)
+                .center_y(Fill)
+                .into()
         } else {
             let epoch = self.view_epoch;
             let range = self.chat_range();

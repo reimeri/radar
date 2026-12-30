@@ -179,13 +179,18 @@ impl App {
         let colors = &self.preset().colors;
         let tight = width < PICKER_ICON_MIN_WIDTH;
         let name = project.name();
-        let moving = self
-            .project_motion
-            .as_ref()
-            .filter(|_| self.new_draft.project.as_ref() == Some(&project.path));
+        let (hide_badge, hide_name) = match &self.project_motion {
+            Some(Motion {
+                source: ProjectSource::Picker { badge, name },
+                ..
+            }) if self.new_draft.project.as_ref() == Some(&project.path) => {
+                (badge.is_some(), name.is_some())
+            }
+            _ => (false, false),
+        };
         let badge_id = widget::Id::unique();
         let name_id = widget::Id::unique();
-        let color = if moving.is_some_and(|m| m.source.name.is_some()) {
+        let color = if hide_name {
             Color::TRANSPARENT
         } else {
             colors.text
@@ -215,7 +220,7 @@ impl App {
             label
         };
         let badge = (!tight).then(|| {
-            let badge = if moving.is_some_and(|m| m.source.badge.is_some()) {
+            let badge = if hide_badge {
                 space().width(PICKER_BADGE).height(PICKER_BADGE).into()
             } else {
                 project_badge_sized(&project.path, &name, PICKER_BADGE)
@@ -249,7 +254,7 @@ impl App {
             .on_press(Message::Press(Press::PickProject(
                 project.path.clone(),
                 badge_id,
-                name_id,
+                Some(name_id),
             )))
             .padding(0)
             .width(Fill)
@@ -262,71 +267,116 @@ impl App {
 
 pub(super) struct Motion {
     source: ProjectSource,
+    leaving_picker: bool,
     started: Instant,
     progress: f32,
 }
 
 impl Motion {
-    pub(super) fn new(source: ProjectSource) -> Self {
+    pub(super) fn new(source: ProjectSource, leaving_picker: bool) -> Self {
         Self {
             source,
+            leaving_picker,
             started: Instant::now(),
             progress: 0.,
         }
     }
 
     pub(super) fn advance(&mut self, now: Instant) -> bool {
-        const DURATION: Duration = Duration::from_millis(270);
+        let duration = match self.source {
+            ProjectSource::Picker { .. } => Duration::from_millis(270),
+            ProjectSource::Shortcut(_) => Duration::from_millis(380),
+        };
         self.progress =
-            now.saturating_duration_since(self.started).as_secs_f32() / DURATION.as_secs_f32();
+            now.saturating_duration_since(self.started).as_secs_f32() / duration.as_secs_f32();
         self.progress >= 1.
     }
+}
+
+fn fly_shortcut(
+    badge: Element<'static, Message>,
+    from: Rectangle,
+    progress: f32,
+) -> Element<'static, Message> {
+    let remaining = (1. - progress).powi(3) * (1. + 2.35 * progress);
+    let arc = 4. * remaining * (1. - remaining);
+    let scale = 1. - (1. - from.width / TITLE_BADGE) * remaining.powi(2) + 0.04 * arc;
+    widget::float(badge)
+        .scale(scale)
+        .translate(move |to, _| {
+            let delta = from.center() - to.center();
+            let lift = 54_f32.min(-delta.y / 4.);
+            delta * remaining - Vector::new(0., lift * arc)
+        })
+        .into()
 }
 
 impl App {
     pub(super) fn project_title(&self, path: &Path) -> Element<'_, Message> {
         let colors = &self.preset().colors;
+        let mut heading = text("What are we building?").size(36).align_x(iced::Center);
         let (name, badge) = self.session_project_label(path, TITLE_BADGE);
         let label = |color| {
             crate::ellipsized_text::shrinking_ellipsized_text(&name, TITLE_NAME, Some(color))
         };
-        let (badge, name) = if let Some(motion) = &self.project_motion {
-            let remaining = (1. - motion.progress).powi(3);
-            let fly = |element: Element<'static, Message>, from: Rectangle, ratio: f32| {
-                let scale = 1. - (1. - ratio) * remaining;
-                widget::float(element)
-                    .scale(scale)
-                    .translate(move |to, _| {
-                        Vector::new(
-                            (from.x - to.x) * remaining - to.width * (1. - scale) / 2.,
-                            (from.center_y() - to.center_y()) * remaining,
+        let (badge, name) = match self.project_motion.as_ref().map(|m| (m.source, m.progress)) {
+            Some((ProjectSource::Shortcut(from), t)) => {
+                let fade = |start: f32, end: f32| {
+                    let p = ((t - start) / (end - start)).clamp(0., 1.);
+                    p * p * (3. - 2. * p)
+                };
+                heading = heading.color(colors.text.scale_alpha(fade(0.68, 1.)));
+                (
+                    fly_shortcut(badge, from, t),
+                    label(colors.muted.scale_alpha(fade(0.54, 0.97))),
+                )
+            }
+            Some((
+                ProjectSource::Picker {
+                    badge: from_badge,
+                    name: from_name,
+                },
+                t,
+            )) => {
+                let remaining = (1. - t).powi(3);
+                let fly = |element: Element<'static, Message>, from: Rectangle, ratio: f32| {
+                    let scale = 1. - (1. - ratio) * remaining;
+                    widget::float(element)
+                        .scale(scale)
+                        .translate(move |to, _| {
+                            Vector::new(
+                                (from.x - to.x) * remaining - to.width * (1. - scale) / 2.,
+                                (from.center_y() - to.center_y()) * remaining,
+                            )
+                        })
+                        .into()
+                };
+                let badge = match from_badge {
+                    Some(from) => fly(badge, from, PICKER_BADGE / TITLE_BADGE),
+                    None => badge,
+                };
+                let name = match from_name {
+                    Some(from) => {
+                        let color = iced::theme::palette::mix(colors.muted, colors.text, remaining);
+                        let name_limit = from.width * TITLE_NAME / PICKER_NAME;
+                        let width = name_limit
+                            + (self.center_dimensions().1 - name_limit) * (1. - remaining);
+                        fly(
+                            container(label(color)).max_width(width).into(),
+                            from,
+                            PICKER_NAME / TITLE_NAME,
                         )
-                    })
-                    .into()
-            };
-            let badge = match motion.source.badge {
-                Some(from) => fly(badge, from, PICKER_BADGE / TITLE_BADGE),
-                None => badge,
-            };
-            let name = match motion.source.name {
-                Some(from) => {
-                    let color = iced::theme::palette::mix(colors.muted, colors.text, remaining);
-                    let name_limit = from.width * TITLE_NAME / PICKER_NAME;
-                    let width =
-                        name_limit + (self.center_dimensions().1 - name_limit) * (1. - remaining);
-                    fly(
-                        container(label(color)).max_width(width).into(),
-                        from,
-                        PICKER_NAME / TITLE_NAME,
-                    )
-                }
-                None => label(colors.muted),
-            };
-            (badge, name)
-        } else {
-            (badge, label(colors.muted))
+                    }
+                    None => label(colors.muted),
+                };
+                (badge, name)
+            }
+            None => (badge, label(colors.muted)),
         };
-        row![badge, name].spacing(12).align_y(iced::Center).into()
+        column![heading, row![badge, name].spacing(12).align_y(iced::Center)]
+            .spacing(18)
+            .align_x(iced::Center)
+            .into()
     }
 
     pub(super) fn center(&self) -> Element<'_, Message> {
@@ -338,7 +388,7 @@ impl App {
             self.session_view(session),
             self.session_footer(session)
         ]];
-        if let Some(motion) = &self.project_motion {
+        if let Some(motion) = self.project_motion.as_ref().filter(|m| m.leaving_picker) {
             let background = self.preset().colors.background;
             const CROSSOVER: f32 = 1. / 3.;
             let opacity = if motion.progress < CROSSOVER {
