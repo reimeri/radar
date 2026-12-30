@@ -229,7 +229,17 @@ impl App {
                     self.message_heights.insert(id, prompt.window.known);
                 }
             }
-            for (id, markdown) in self.markdown.extract_if(|id, _| !ids.contains(id.as_str())) {
+            let selected_end = {
+                let selection = self.chat_selection.borrow();
+                selection
+                    .anchor
+                    .zip(selection.focus)
+                    .map(|(a, b)| session.entries[a.max(b).entry].id.as_str())
+            };
+            for (id, markdown) in self
+                .markdown
+                .extract_if(|id, _| !ids.contains(id.as_str()) && Some(id.as_str()) != selected_end)
+            {
                 if let Some(window) = markdown.window
                     && !window.known.is_empty()
                 {

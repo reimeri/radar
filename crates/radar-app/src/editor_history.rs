@@ -46,6 +46,25 @@ enum Group {
     Backspace,
     Delete,
 }
+pub enum EditorChange {
+    Separate,
+    Native(Action),
+    DeleteWord,
+    History(Direction),
+}
+
+pub fn clipboard_binding<M>(
+    binding: Option<text_editor::Binding<M>>,
+    paste_pending: bool,
+) -> Option<text_editor::Binding<M>> {
+    use text_editor::Binding;
+    if paste_pending && matches!(binding, Some(Binding::Copy | Binding::Cut)) {
+        Some(Binding::Sequence(Vec::new()))
+    } else {
+        binding
+    }
+}
+
 type Caret = (Cursor, Selection);
 
 struct Step {
@@ -66,6 +85,20 @@ pub struct History {
 }
 
 impl History {
+    pub fn apply(&mut self, editor: &mut Content, change: EditorChange) -> Option<Recheck> {
+        match change {
+            EditorChange::Separate => {
+                self.separate();
+                None
+            }
+            EditorChange::Native(action) => self.perform(editor, action),
+            EditorChange::DeleteWord => self.delete_word(editor),
+            EditorChange::History(direction) => {
+                self.replay(editor, direction).then(Recheck::default)
+            }
+        }
+    }
+
     pub fn available(&self, direction: Direction) -> bool {
         match direction {
             Direction::Undo => !self.undo.is_empty(),

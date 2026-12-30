@@ -299,14 +299,17 @@ impl Completion {
                     self.dismiss();
                     return false;
                 }
-                let selected = self.response.paths.get(self.selected).cloned();
                 if response.phase == SearchPhase::Pending {
                     self.response.phase = SearchPhase::Pending;
                     self.response.status = response.status;
                     return false;
                 }
-                self.selected = selected
-                    .and_then(|path| response.paths.iter().position(|p| p == &path))
+                self.selected = self
+                    .response
+                    .paths
+                    .get(self.selected)
+                    .filter(|_| self.response.request == response.request)
+                    .and_then(|path| response.paths.iter().position(|p| p == path))
                     .unwrap_or(0);
                 self.response = response;
                 self.awaiting_path_check = false;
@@ -834,19 +837,33 @@ mod tests {
         assert!(!c.is_open());
         c.edited(&editor);
         assert!(!c.is_open());
-        let mut editor = text_editor::Content::with_text("@rea");
+        let mut editor = text_editor::Content::with_text("@");
         editor.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
         c.edited(&editor);
         c.update(
             Message::Results(Response {
                 request: c.request,
-                paths: vec!["@README.md".into()],
+                paths: vec!["@docs/reading.md".into(), "@README.md".into()],
+                ..Response::default()
+            }),
+            &mut editor,
+        );
+        editor.perform(text_editor::Action::Edit(text_editor::Edit::Paste(
+            Arc::new("rea".into()),
+        )));
+        c.edited(&editor);
+        c.update(
+            Message::Results(Response {
+                request: c.request,
+                paths: vec!["@README.md".into(), "@docs/reading.md".into()],
                 ..Response::default()
             }),
             &mut editor,
         );
         let accept = c.enter().unwrap();
-        assert!(matches!(accept, Message::Accept { path: Some(_), .. }));
+        assert!(
+            matches!(&accept, Message::Accept { path: Some(path), .. } if path == "@README.md")
+        );
         c.workspace(
             Some(("other".into(), root.path().into())),
             cache.path().into(),

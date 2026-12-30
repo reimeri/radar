@@ -2,11 +2,23 @@ use super::*;
 use iced::widget::column;
 
 impl App {
+    pub(super) fn side_panel_budget(&self) -> f32 {
+        self.window_width - RAIL_WIDTH - 2. * DIVIDER_LINE_WIDTH - MIN_CHAT_WIDTH
+    }
+
+    pub(super) fn max_sidebar_width(&self) -> f32 {
+        let mut limit = self.window_width * 0.4;
+        if self.presented_panel().is_some() {
+            limit = limit.min(self.side_panel_budget() - MIN_PANEL_WIDTH);
+        }
+        limit.clamp(MIN_SIDEBAR_WIDTH, 600.)
+    }
+
     pub(super) fn sidebar_width(&self) -> f32 {
         self.catalog
             .settings
             .sidebar_width
-            .min(self.window_width * 0.4)
+            .min(self.max_sidebar_width())
     }
 
     pub(super) fn center_dimensions(&self) -> (f32, f32) {

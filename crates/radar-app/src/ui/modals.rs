@@ -36,7 +36,9 @@ impl App {
     }
 
     pub(super) fn max_panel_width(&self) -> f32 {
-        self.window_width / 2.
+        (self.window_width / 2.)
+            .min(self.side_panel_budget() - self.sidebar_width())
+            .max(MIN_PANEL_WIDTH)
     }
 
     pub(super) fn panel_width(&self) -> f32 {

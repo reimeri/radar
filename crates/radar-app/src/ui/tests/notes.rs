@@ -79,6 +79,7 @@ async fn project_notes_follow_the_project_not_the_chat_and_flush_on_quit() {
         "λ checklist\n"
     );
     dispatch(&mut app, Message::Create(beta.clone())).await;
+    let _pending = app.update(Message::Notes(Action::Edit(beta.clone(), Input::Paste)));
     dispatch(&mut app, paste(&beta, "independent scratchpad")).await;
     let quit = app.quit();
     drain(&mut app, quit).await;

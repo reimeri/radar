@@ -22,6 +22,7 @@ mod worktree_handoff;
 
 use super::*;
 use iced::advanced::widget::Id;
+use radar_core::store::Settings;
 
 async fn settle_turns(h: &Harness) {
     let mut changes = h.subscribe();
@@ -54,7 +55,7 @@ fn sidebar_status(app: &App, id: &str) -> SessionStatus {
         .expect("visible sidebar session")
 }
 
-async fn stored_session(app: &mut App, path: PathBuf) {
+pub(super) async fn stored_session(app: &mut App, path: PathBuf) {
     let session = Session::new(path, &app.catalog.settings);
     let id = session.id.clone();
     let h = app.harness.as_ref().unwrap();

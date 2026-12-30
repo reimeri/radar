@@ -160,11 +160,20 @@ impl App {
                 .then_some(&self.editor)
         }
     }
-    pub(super) fn composer_edited(&mut self, change: spellcheck::Recheck) {
-        self.imports.selection_epoch += 1;
-        self.update_composer_draft(change);
+    pub(super) fn apply_composer_change(&mut self, change: EditorChange) {
+        self.imports.last_paste = None;
+        let recheck = self.histories.active.apply(&mut self.editor, change);
+        if let Some(change) = recheck {
+            self.file_completion.edited(&self.editor);
+            self.composer_edited(change);
+        } else {
+            self.file_completion.cursor_moved(&self.editor);
+            if self.active_questionnaire.is_none() {
+                self.spellcheck.draft.update(&self.editor, None);
+            }
+        }
     }
-    pub(super) fn update_composer_draft(&mut self, change: spellcheck::Recheck) {
+    pub(super) fn composer_edited(&mut self, change: spellcheck::Recheck) {
         self.dismiss_prediction();
         self.imports.last_paste = None;
         if self.active_questionnaire.is_none() {
@@ -432,7 +441,12 @@ impl App {
                     .then(|| self.file_completion.binding(&event))
                     .flatten()
                     .map(|message| text_editor::Binding::Custom(Message::FileCompletion(message)))
-                    .or_else(|| composer_key_binding(owner, prediction.as_ref(), event))
+                    .or_else(|| {
+                        crate::editor_history::clipboard_binding(
+                            composer_key_binding(owner, prediction.as_ref(), event),
+                            self.imports.text_paste_pending(),
+                        )
+                    })
             })
             .line_height(iced::widget::text::LineHeight::Absolute(line_height.into()))
             .min_height(min_height)

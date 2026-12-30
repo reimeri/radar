@@ -102,7 +102,7 @@ impl Gallery {
 
 struct Paste {
     id: u64,
-    target: text_editor::Cursor,
+    after_paste: Vec<Input>,
     image: bool,
     clipboard: Option<Clipboard>,
 }
@@ -136,9 +136,18 @@ impl Strip {
         self.adding > 0 || self.modifying
     }
 
-    pub(super) fn cancel_reads(&mut self) {
+    pub(super) fn after_paste(&mut self) -> Option<&mut Vec<Input>> {
+        self.reads
+            .iter_mut()
+            .rfind(|p| !p.image)
+            .map(|p| &mut p.after_paste)
+    }
+
+    pub(super) fn cancel_reads(&mut self) -> impl Iterator<Item = Input> + use<> {
         self.reader = None;
-        self.reads.clear();
+        std::mem::take(&mut self.reads)
+            .into_iter()
+            .flat_map(|p| p.after_paste)
     }
 
     fn read_next(&mut self, path: PathBuf) -> Task<Message> {
@@ -354,16 +363,11 @@ impl App {
                 if strip.reads.front().is_none_or(|paste| paste.id != id) {
                     return Task::none();
                 }
-                let target = strip.reads.pop_front().unwrap().target;
+                let paste = strip.reads.pop_front().unwrap();
                 strip.reader = None;
                 self.tasks.push(strip.read_next(path.clone()));
                 match result {
                     Ok(Pasted::Text(text)) => {
-                        let cursor = note.content.cursor();
-                        if cursor.selection.is_some() && cursor != target {
-                            note.content
-                                .perform(text_editor::Action::Move(text_editor::Motion::Right));
-                        }
                         self.edit_note(
                             &path,
                             Input::Editor(text_editor::Action::Edit(text_editor::Edit::Paste(
@@ -390,6 +394,9 @@ impl App {
                     }
                     Ok(Pasted::Empty) => {}
                     Err(error) => self.error = Some(error),
+                }
+                for edit in paste.after_paste {
+                    self.edit_note(&path, edit);
                 }
             }
             Action::Added(owner, result) if owner == generation => {
@@ -467,7 +474,7 @@ impl App {
                 self.notes.paste_id += 1;
                 strip.reads.push_back(Paste {
                     id: self.notes.paste_id,
-                    target: note.content.cursor(),
+                    after_paste: Vec::new(),
                     image,
                     clipboard: Some(clipboard),
                 });
@@ -568,7 +575,7 @@ mod tests {
     use crate::ui::tests::{app, dispatch, footer_key};
 
     #[tokio::test]
-    async fn stalled_pastes_leave_editing_and_other_projects_responsive() {
+    async fn delayed_pastes_keep_edits_in_order_after_switching_projects() {
         let mut app = app();
         let path = app.smoke_dir.clone().unwrap();
         let other = path.join("other");
@@ -600,7 +607,6 @@ mod tests {
             )),
         )
         .await;
-        assert_eq!(app.notes.notes[&path].content.text(), "!suffix");
         dispatch(
             &mut app,
             Message::Notes(Notes::Edit(
@@ -610,7 +616,6 @@ mod tests {
         )
         .await;
         dispatch(&mut app, Message::Create(other.clone())).await;
-        assert_eq!(store.load_project_note(&path).unwrap(), "!suffix");
         assert_eq!(app.notes.notes[&other].content.text(), "separate");
         let next = app.update(img(Action::Read(first, Ok(Pasted::Text("one".into())))));
         dispatch(
@@ -619,7 +624,7 @@ mod tests {
         )
         .await;
         crate::ui::tests::drain(&mut app, next).await;
-        assert_eq!(store.load_project_note(&path).unwrap(), "!suffixonetwo");
+        assert_eq!(store.load_project_note(&path).unwrap(), "onetwo!suffix");
         assert_eq!(app.notes.notes[&other].content.text(), "separate");
         assert!(app.spellcheck.notes.marks.is_empty());
     }

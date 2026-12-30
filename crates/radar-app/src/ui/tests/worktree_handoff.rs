@@ -31,7 +31,7 @@ fn repo_fixture() -> tempfile::TempDir {
 }
 
 #[tokio::test]
-async fn sidebar_labels_visible_checkouts_even_without_a_selected_session() {
+async fn sidebar_finds_an_unmounted_branch_even_without_a_selected_session() {
     use iced::futures::{StreamExt, stream};
     use iced_runtime::futures::subscription;
 
@@ -80,6 +80,9 @@ async fn sidebar_labels_visible_checkouts_even_without_a_selected_session() {
         window::Event::Unfocused,
     )));
     assert!(app.current().is_none());
+    dispatch(&mut app, Message::ToggleSearch).await;
+    dispatch(&mut app, Message::Search("topic/MAP".into())).await;
+    assert!(app.sidebar_rows.is_empty());
     let mut messages = stream::select_all(
         subscription::into_recipes(app.subscription())
             .into_iter()
@@ -91,6 +94,14 @@ async fn sidebar_labels_visible_checkouts_even_without_a_selected_session() {
             let _ = app.update(messages.next().await.unwrap());
         }
     };
+    assert_eq!(
+        app.sidebar_rows
+            .iter()
+            .filter(|row| matches!(row, SidebarRow::Session(..)))
+            .count(),
+        1
+    );
+    dispatch(&mut app, Message::ToggleSearch).await;
     let labels = displayed_text(app.sidebar(), Size::new(320., 640.));
     assert!(labels.contains("Atlas · topic/map"));
     assert!(!labels.contains("Atlas · trunk"));

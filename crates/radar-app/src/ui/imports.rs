@@ -29,8 +29,7 @@ struct Import {
     owner: Owner,
     clipboard: bool,
     can_insert_text: bool,
-    paste_epoch: Option<u64>,
-    left_composer: bool,
+    after_paste: Vec<EditorChange>,
     next: Option<Step>,
 }
 
@@ -38,7 +37,6 @@ struct Import {
 pub(super) struct Imports {
     queue: VecDeque<Import>,
     pub(super) retry_on_save: bool,
-    pub(super) selection_epoch: u64,
     pub(super) last_paste: Option<text_editor::Position>,
 }
 
@@ -62,15 +60,20 @@ impl Imports {
     pub(super) fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
-    pub(super) fn left_composer(&mut self) {
-        for p in &mut self.queue {
-            p.left_composer = true;
-        }
-    }
     pub(super) fn text_paste_pending(&self) -> bool {
+        self.queue.iter().any(Import::composer_paste)
+    }
+    pub(super) fn after_paste(&mut self) -> Option<&mut Vec<EditorChange>> {
         self.queue
-            .iter()
-            .any(|p| p.can_insert_text && matches!(p.owner, Owner::Composer(_)) && !p.left_composer)
+            .iter_mut()
+            .rfind(|p| p.composer_paste())
+            .map(|p| &mut p.after_paste)
+    }
+}
+
+impl Import {
+    fn composer_paste(&self) -> bool {
+        self.can_insert_text && matches!(self.owner, Owner::Composer(_))
     }
 }
 
@@ -185,15 +188,12 @@ impl App {
                 draft.start_text_paste(*question);
             }
         }
-        let paste_epoch = (can_insert_text && matches!(owner, Owner::Composer(_)))
-            .then_some(self.imports.selection_epoch);
         self.imports.queue.push_back(Import {
             tile,
             owner,
             clipboard,
             can_insert_text,
-            paste_epoch,
-            left_composer: false,
+            after_paste: Vec::new(),
             next: Some(Step::Prepare(source)),
         });
     }
@@ -209,14 +209,16 @@ impl App {
                 draft.finish_text_paste(*question);
             }
         }
+        for change in request.after_paste {
+            self.apply_composer_change(change);
+        }
         for path in paths.into_iter().rev() {
             self.imports.queue.push_front(Import {
                 tile: Tile::Visible,
                 owner: request.owner.clone(),
                 clipboard: false,
                 can_insert_text: false,
-                paste_epoch: None,
-                left_composer: request.left_composer,
+                after_paste: Vec::new(),
                 next: Some(Step::Prepare(Source::File(path))),
             });
         }
@@ -257,28 +259,25 @@ impl App {
                 "Not sent: an import did not complete. Review the draft and press Enter to send.",
             );
         }
-        match result {
-            Ok(Input::Empty) => {
-                self.imports.queue.pop_front();
-            }
-            Ok(input) => {
-                self.imports
-                    .queue
-                    .front_mut()
-                    .expect("preparation in flight")
-                    .next = Some(Step::Publish(input))
-            }
+        let import = self
+            .imports
+            .queue
+            .front_mut()
+            .expect("preparation in flight");
+        let input = match result {
+            Ok(input) => input,
             Err(error) => {
-                let action = if self.imports.queue.front().expect("failed import").clipboard {
+                let action = if import.clipboard {
                     "paste"
                 } else {
                     "attach file"
                 };
-                self.imports.queue.pop_front();
                 self.close_requested = false;
                 self.error = Some(format!("Could not {action}: {error}"));
+                Input::Empty
             }
-        }
+        };
+        import.next = Some(Step::Publish(input));
     }
 
     pub(super) fn import_published(&mut self, released: Result<(), String>) {
@@ -338,10 +337,13 @@ impl App {
                     break;
                 }
                 Step::Publish(input) if current => {
-                    let append_text = p.left_composer;
-                    let original_selection = p.paste_epoch == Some(self.imports.selection_epoch);
-                    self.apply_composer_input(input, append_text, original_selection);
+                    let deferred = std::mem::take(&mut p.after_paste);
+                    self.apply_composer_input(input);
+                    for change in deferred {
+                        self.apply_composer_change(change);
+                    }
                 }
+                Step::Publish(Input::Empty) => {}
                 Step::Publish(input) if p.owner == Owner::Composer(DraftKey::New) => {
                     append(
                         input,
@@ -385,30 +387,17 @@ impl App {
             self.imports.queue.pop_front();
         }
     }
-    pub(super) fn apply_composer_input(
-        &mut self,
-        input: Input,
-        append_text: bool,
-        original_selection: bool,
-    ) {
+    pub(super) fn apply_composer_input(&mut self, input: Input) {
         match input {
             Input::Attachment(media) => {
                 self.attachments.push(media);
                 self.attachment_changed();
             }
             Input::Text(text) => {
-                if append_text {
-                    self.editor
-                        .perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-                } else if !original_selection && self.editor.cursor().selection.is_some() {
-                    self.editor
-                        .perform(text_editor::Action::Move(text_editor::Motion::Right));
-                }
                 let lines = LineIter::new(&text).count();
                 if lines <= LINE_LIMIT {
                     self.insert_text(text);
-                } else if !append_text
-                    && let Some(at) = self.imports.last_paste
+                } else if let Some(at) = self.imports.last_paste
                     && self
                         .histories
                         .active
@@ -423,8 +412,8 @@ impl App {
                         .active
                         .paste_tag(&mut self.editor, text, lines);
                     self.file_completion.edited(&self.editor);
-                    self.update_composer_draft(spellcheck::Recheck::default());
-                    self.imports.last_paste = (!append_text && original_selection).then_some(at);
+                    self.composer_edited(spellcheck::Recheck::default());
+                    self.imports.last_paste = Some(at);
                 }
             }
             Input::Empty => {}
@@ -443,7 +432,7 @@ impl App {
             text_editor::Action::Edit(text_editor::Edit::Paste(Arc::new(text))),
         ) {
             self.file_completion.edited(&self.editor);
-            self.update_composer_draft(change);
+            self.composer_edited(change);
         }
     }
 }

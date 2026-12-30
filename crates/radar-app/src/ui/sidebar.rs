@@ -39,6 +39,7 @@ pub(super) struct Index {
     main: [Vec<(usize, SessionStatus)>; 3],
     collapsed: [Vec<usize>; 3],
     keys: Vec<usize>,
+    pub(super) checkouts: HashSet<PathBuf>,
     search: Vec<Option<SearchRow>>,
 }
 
@@ -115,17 +116,21 @@ pub(super) const COLLAPSED_ROW_GAP: f32 = 3.;
 pub(super) const COLLAPSED_VISIBLE_ROWS: usize = 10;
 
 impl App {
+    fn with_branch(&self, mut project: String, path: &Path) -> String {
+        if let Some(branch) = self.sidebar_branches.get(path) {
+            project.push_str(" · ");
+            project.push_str(branch);
+        }
+        project
+    }
+
     pub(super) fn sidebar_project_label(
         &self,
         path: &Path,
         size: f32,
     ) -> (String, Element<'static, Message>) {
-        let (mut project, badge) = self.session_project_label(path, size);
-        if let Some(branch) = self.sidebar_branches.get(path) {
-            project.push_str(" · ");
-            project.push_str(branch);
-        }
-        (project, badge)
+        let (project, badge) = self.session_project_label(path, size);
+        (self.with_branch(project, path), badge)
     }
 
     fn wave_offset(&self, _status: SessionStatus) -> f32 {
@@ -162,6 +167,9 @@ impl App {
             if s.child.is_some() {
                 continue;
             }
+            if !index.checkouts.contains(&s.project) {
+                index.checkouts.insert(s.project.clone());
+            }
             index.keys[i] = match self.sidebar_keys.get(&s.id) {
                 Some(&key) => key,
                 None => {
@@ -197,8 +205,21 @@ impl App {
     }
 
     pub(super) fn filter_sidebar(&mut self) {
-        let index = &mut self.sidebar_index;
         let needle = self.search.to_lowercase();
+        let mut projects = HashSet::new();
+        if !needle.is_empty() {
+            for path in &self.sidebar_index.checkouts {
+                let name = self.project_name(self.catalog.project_origin(path));
+                if self
+                    .with_branch(name, path)
+                    .to_lowercase()
+                    .contains(&needle)
+                {
+                    projects.insert(path.clone());
+                }
+            }
+        }
+        let index = &mut self.sidebar_index;
         if needle.is_empty() {
             index.search = Vec::new();
         } else {
@@ -214,7 +235,9 @@ impl App {
                 title: session.title.to_lowercase(),
                 project: session.project.to_string_lossy().to_lowercase(),
             });
-            row.title.contains(&needle) || row.project.contains(&needle)
+            row.title.contains(&needle)
+                || row.project.contains(&needle)
+                || projects.contains(&session.project)
         };
 
         self.sidebar_rows.clear();
@@ -688,15 +711,18 @@ impl App {
 }
 
 pub(super) fn branch_subscription(path: &Path, focus: WindowFocus) -> Subscription<Message> {
+    static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
     Subscription::run_with((path.to_owned(), focus), |(path, focus)| {
         let path = path.clone();
         let focus = focus.clone();
         iced::stream::channel(1, async move |mut output| {
             let mut previous = None;
             loop {
+                let permit = READERS.acquire().await.expect("branch readers");
                 let branch =
                     tokio::time::timeout(Duration::from_secs(5), crate::git::sidebar_branch(&path))
                         .await;
+                drop(permit);
                 if let Ok(Ok(branch)) = branch
                     && previous.as_ref() != Some(&branch)
                 {

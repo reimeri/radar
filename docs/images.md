@@ -13,8 +13,9 @@ You can also drag one or more local files onto a main conversation window.
   line count. Click the tag or immediately paste the same text again to expand
   it for editing. Copying or sending a tag includes the full text, and saved
   drafts remember which pastes are collapsed.
-  The editor stays live during transfers; delayed text goes at the current caret
-  without replacing a new selection.
+  If a text paste is slow, Radar applies subsequent edits in order after the
+  paste, then completes any requested session switch. If the paste fails,
+  Radar still applies your edits.
 - **PNG, JPEG, WebP and GIF images** get a thumbnail and are sent as prepared
   images. Each image can be up to 79 MiB encoded and 10,240,000 decoded
   pixels. GIFs are limited to 512 frames and 256 MiB of decoded frame data.
@@ -134,9 +135,8 @@ fails and audio is available, retry in the footer without recording again.
 
 With the Notes editor focused, **Ctrl+V** or **Shift+Insert** pastes an image
 into the thumbnail strip below the text. A text-only clipboard still pastes at
-the caret. While a slow source is transferring, editing stays live: delayed text
-is inserted at the then-current caret in the originating note, without replacing
-a newly selected range. Quitting offers to cancel unfinished transfers.
+the original caret. Subsequent edits follow the paste in the originating note,
+even if you switch projects. Quitting offers to cancel unfinished transfers.
 Notes and their images follow the project across conversations and
 Radar-managed worktrees; neither is attached to chat or sent to a model.
 
@@ -282,7 +282,7 @@ Restart marks unfinished calls interrupted; it never replays a generation reques
   API GIF output requires access to the model’s GIF preview and does not
   support streaming, partial images, masks, or custom compression. API support
   does not establish Codex subscription access.
-- Size is automatic. Save applies settings; Cancel discards staged image changes.
+- Size is automatic. Valid changes save automatically.
   Each image call snapshots the saved settings; changing settings does not mutate
   a request already underway.
 

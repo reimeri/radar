@@ -778,6 +778,15 @@ async fn editor_menu_cut_undo_and_switching_target() {
     )
     .await;
     assert_eq!(app.editor.selection().as_deref(), Some("café"));
+    let _ = app.update(Message::Paste);
+    dispatch(&mut app, open.clone()).await;
+    dispatch(&mut app, Message::TextAction(Action::Cut)).await;
+    dispatch(
+        &mut app,
+        Message::AttachmentLoaded(Ok(crate::attachments::Input::Text("tea".into()))),
+    )
+    .await;
+    assert_eq!(app.editor.text(), "tea λ");
     dispatch(&mut app, open).await;
     stored_session(&mut app, root).await;
     type_message(&mut app, "next").await;
@@ -848,6 +857,51 @@ async fn input_menu_targets_graphemes_and_preserves_a_modal_on_dismissal() {
 }
 
 #[tokio::test]
+async fn delayed_pastes_keep_edits_and_undo_in_the_original_session() {
+    let mut app = app();
+    let root = app.smoke_dir.clone().unwrap();
+    stored_session(&mut app, root).await;
+    let id = app.current().unwrap().id.clone();
+    type_message(&mut app, "tail").await;
+    dispatch(
+        &mut app,
+        Message::Editor(text_editor::Action::Move(
+            text_editor::Motion::DocumentStart,
+        )),
+    )
+    .await;
+    let _ = app.update(Message::Paste);
+    type_message(&mut app, " after ").await;
+    let _ = app.update(Message::Paste);
+    type_message(&mut app, "λ ").await;
+    dispatch(&mut app, Message::New).await;
+    let _ = app.update(Message::AttachmentLoaded(Ok(
+        crate::attachments::Input::Text("first".into()),
+    )));
+    dispatch(
+        &mut app,
+        Message::AttachmentLoaded(Err("clipboard disconnected".into())),
+    )
+    .await;
+    assert!(app.error.is_some());
+    assert!(app.current().is_none());
+    assert_eq!(
+        app.harness
+            .as_ref()
+            .unwrap()
+            .store
+            .load_session(&id)
+            .unwrap()
+            .draft
+            .text,
+        "first after λ tail"
+    );
+    dispatch(&mut app, Message::Select(id)).await;
+    dispatch(&mut app, Message::ComposerHistory(Direction::Undo)).await;
+    assert_eq!(app.composer_message().text, "first after tail");
+}
+
+#[tokio::test]
 async fn long_paste_expands_once_only_on_an_immediate_repeat() {
     use crate::{attachments::Input, pastes::LINE_LIMIT};
     use text_editor::{Action, Edit, Motion};
@@ -857,7 +911,7 @@ async fn long_paste_expands_once_only_on_an_immediate_repeat() {
     dispatch(&mut app, Message::Create(root)).await;
     let short = "λ\r\n".repeat(LINE_LIMIT);
     let long = format!("{short}last line");
-    app.apply_composer_input(Input::Text(short.clone()), false, true);
+    app.apply_composer_input(Input::Text(short.clone()));
     assert_eq!(app.editor.text(), short);
     dispatch(&mut app, Message::Editor(Action::SelectAll)).await;
     let loaded = || Message::AttachmentLoaded(Ok(Input::Text(long.clone())));
@@ -885,7 +939,7 @@ async fn long_paste_expands_once_only_on_an_immediate_repeat() {
     let _ = app.update(loaded());
     dispatch(&mut app, loaded()).await;
     assert_eq!(app.editor.line_count(), 1);
-    assert_eq!(app.composer_message().text, long.repeat(3));
+    assert_eq!(app.composer_message().text, long.repeat(2));
 }
 
 #[tokio::test]
@@ -900,7 +954,7 @@ async fn long_paste_click_expands_the_wrapped_tag_in_place() {
     let prefix = "Can you help me debug this failure? ";
     type_message(&mut app, prefix).await;
     let log = format!("{}failure λ\n", "ok\n".repeat(LINE_LIMIT));
-    app.apply_composer_input(Input::Text(log.clone()), false, true);
+    app.apply_composer_input(Input::Text(log.clone()));
     dispatch(
         &mut app,
         Message::Editor(Action::Move(Motion::DocumentStart)),

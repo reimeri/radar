@@ -1,4 +1,4 @@
-use crate::editor_history::{Direction, History};
+use crate::editor_history::{Direction, EditorChange, History};
 use crate::icons::{Icon, tip};
 use crate::scrollbar::scroll;
 use crate::ui::dictation;
@@ -51,12 +51,6 @@ pub struct Message {
     pub question: usize,
     pub action: Action,
 }
-enum EditorChange {
-    Separate,
-    Native(text_editor::Action),
-    DeleteWord,
-    History(Direction),
-}
 
 struct Answer {
     recheck: Option<Recheck>,
@@ -79,15 +73,7 @@ impl Answer {
     }
     fn apply(&mut self, change: EditorChange) {
         let cursor = self.editor.cursor();
-        let change = match change {
-            EditorChange::Separate => return self.history.separate(),
-            EditorChange::Native(action) => self.history.perform(&mut self.editor, action),
-            EditorChange::DeleteWord => self.history.delete_word(&mut self.editor),
-            EditorChange::History(direction) => self
-                .history
-                .replay(&mut self.editor, direction)
-                .then(Recheck::default),
-        };
+        let change = self.history.apply(&mut self.editor, change);
         if change.is_some() {
             self.recheck = change;
         } else if let Some(pending) = &mut self.recheck {
@@ -666,17 +652,10 @@ Shift+Tab goes back · Shift+Enter adds a line · Esc dismisses"
                         } else if word_delete(&event) {
                             Some(text_editor::Binding::Custom(message(Action::DeleteWord)))
                         } else {
-                            let binding = text_editor::Binding::from_key_press(event);
-                            if !a.after_paste.is_empty()
-                                && matches!(
-                                    binding,
-                                    Some(text_editor::Binding::Copy | text_editor::Binding::Cut)
-                                )
-                            {
-                                Some(text_editor::Binding::Sequence(Vec::new()))
-                            } else {
-                                binding
-                            }
+                            crate::editor_history::clipboard_binding(
+                                text_editor::Binding::from_key_press(event),
+                                !a.after_paste.is_empty(),
+                            )
                         }
                     });
                 let editor = if dictating {

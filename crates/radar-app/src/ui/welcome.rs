@@ -93,7 +93,6 @@ impl App {
         let dark = theme.extended_palette().is_dark;
         let active = c.accent.scale_alpha(if dark { 0.04 } else { 0.12 });
         let idle = c.text.scale_alpha(if dark { 0.005 } else { 0.025 });
-        let enabled = self.pending_settings.is_none();
         let choices = row(MODELS.iter().map(|model| {
             let selected = self.catalog.settings.model == model.id;
             let (label, fill) = if selected {
@@ -119,7 +118,7 @@ impl App {
                         ..Default::default()
                     }
                 })
-                .on_press_maybe(enabled.then_some(Message::WelcomeModel(model.id)))
+                .on_press(Message::Model(model.id.into()))
                 .into()
         }))
         .spacing(8);

@@ -8,9 +8,9 @@ a message that might disappear on restart.
 Radar commits a first message and consumes the shared draft together. It
 applies the accepted change to the live conversation, not the entire saved
 snapshot. A retry of the same submission cannot start a second turn. The
-same distinction matters for Settings: a layout autosave must not publish
-preferences the user is still editing, and a delayed Save response must not
-undo newer edits.
+same distinction matters for Settings: valid changes autosave together with
+the current layout. Invalid text stays in its field and doesn't overwrite the
+last valid value or prevent other preferences from saving.
 
 ## What can overlap
 

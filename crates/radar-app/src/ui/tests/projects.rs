@@ -65,6 +65,22 @@ async fn project_management_persists_names_stash_and_deletes_without_touching_fi
     dispatch(&mut app, Message::ModalInput("  My workspace λ  ".into())).await;
     dispatch(&mut app, Message::Confirm).await;
     assert!(displayed_text(app.sidebar(), iced::Size::new(300., 700.)).contains("My workspace λ"));
+    dispatch(&mut app, Message::ToggleSearch).await;
+    dispatch(&mut app, Message::Search("WORKSPACE λ".into())).await;
+    let matches = |app: &App| {
+        app.sidebar_rows
+            .iter()
+            .filter_map(|row| match row {
+                SidebarRow::Session(i, _) => Some(app.sessions[*i].id.clone()),
+                _ => None,
+            })
+            .collect::<HashSet<_>>()
+    };
+    assert_eq!(
+        matches(&app),
+        HashSet::from([first.clone(), second.clone()])
+    );
+    dispatch(&mut app, Message::ToggleSearch).await;
     dispatch(&mut app, Message::Favorite(path.clone())).await;
     dispatch(&mut app, Message::StashProject(path.clone())).await;
     let saved = h.store.load().unwrap().0.projects.remove(0);
@@ -125,7 +141,7 @@ async fn project_management_persists_names_stash_and_deletes_without_touching_fi
 }
 
 #[tokio::test]
-async fn welcome_choices_persist_without_applying_other_settings_edits() {
+async fn welcome_choices_and_settings_autosave_together() {
     use iced::theme::Base;
 
     let mut app = app();
@@ -143,26 +159,20 @@ async fn welcome_choices_persist_without_applying_other_settings_edits() {
     let fast = app.catalog.settings.models[model.family].fast;
     dispatch(&mut app, Message::ToggleSettings).await;
     dispatch(&mut app, Message::ModelFast(model.family.into(), !fast)).await;
-    let save = app.update(Message::WelcomeModel(model.id));
+    let save = app.update(Message::Model(model.id.into()));
     dispatch(&mut app, Message::Theme(theme)).await;
     drain(&mut app, save).await;
 
     let saved = store.load().unwrap().0.settings;
     assert_eq!(saved.theme, theme);
     assert_eq!(saved.model, model.id);
-    assert_eq!(saved.models[model.family].fast, fast);
+    assert_eq!(saved.models[model.family].fast, !fast);
 
     dispatch(&mut app, Message::LoggedIn(Ok("fixture account".into()))).await;
     dispatch(&mut app, Message::Create(PathBuf::from("/observatory"))).await;
     let draft = app.current().unwrap();
     assert_eq!(draft.model, model.id);
-    assert_eq!(draft.fast, fast);
-
-    dispatch(&mut app, Message::ApplySettings).await;
-    let saved = store.load().unwrap().0.settings;
-    assert_eq!(saved.theme, theme);
-    assert_eq!(saved.model, model.id);
-    assert_eq!(saved.models[model.family].fast, !fast);
+    assert_eq!(draft.fast, !fast);
 }
 
 #[tokio::test]

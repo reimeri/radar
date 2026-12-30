@@ -1,5 +1,5 @@
-use crate::{chat_selection::Position, message_window::visit_leaves};
-use iced::widget::markdown::{self, Item};
+use crate::{chat_selection::Position, message_window::collect_text};
+use iced::widget::markdown;
 use im::Vector;
 use radar_core::{
     CancellationToken,
@@ -203,19 +203,8 @@ impl Index {
         };
         blocks.truncate(changed);
         let style = markdown::Style::from(&iced::Theme::Dark);
-        let plain = |t: &markdown::Text| t.spans(style).iter().map(|s| s.text.as_ref()).collect();
         for item in items {
-            visit_leaves(std::slice::from_ref(item), &mut |leaf| match leaf {
-                Item::Paragraph(t) | Item::Heading(_, t) | Item::Image { alt: t, .. } => {
-                    blocks.push(plain(t))
-                }
-                Item::CodeBlock { lines, .. } => blocks.extend(lines.iter().map(plain)),
-                Item::DisplayMath(s) => blocks.push(s.clone()),
-                Item::Rule => (),
-                Item::Quote(_) | Item::List { .. } | Item::Table { .. } => {
-                    unreachable!("visit_leaves")
-                }
-            });
+            collect_text(std::slice::from_ref(item), style, 0..usize::MAX, blocks);
             if let Some(starts) = &mut starts {
                 starts.push(blocks.len())
             }

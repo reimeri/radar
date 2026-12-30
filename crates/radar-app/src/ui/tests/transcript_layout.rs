@@ -81,6 +81,37 @@ async fn stopping_or_reopening_a_stream_shows_the_full_received_reply() {
 }
 
 #[tokio::test]
+async fn selection_survives_streaming_until_markdown_changes_the_selected_text() {
+    let mut app = app();
+    let mut source = snapshot(Session::new("/chat".into(), &app.catalog.settings));
+    let reply = Entry::new(EntryKind::Reply { final_at: None }, "Run [tests][cmd] now");
+    source.status = ConversationStatus::Writing(reply.id.clone());
+    source.activity = Activity::Running;
+    Arc::make_mut(&mut source.session).entries.push(reply);
+    let mut now = Instant::now();
+    app.refresh_snapshot(source.clone(), now);
+    let selected = "Run [tests]";
+    select_chat_range(&app, 0, (0, 0, selected.len()));
+    for suffix in [
+        " please.",
+        "\n\nThen check the result.",
+        "\n\n[cmd]: https://example.com",
+    ] {
+        assert_eq!(app.chat_text().as_deref(), Some(selected));
+        source.revision += 1;
+        Arc::make_mut(&mut source.session).entries[0]
+            .text
+            .push_str(suffix);
+        now += Duration::from_secs(1);
+        while app.current().unwrap().entries[0].text != source.entries[0].text {
+            assert!(app.refresh_snapshot(source.clone(), now));
+            now += Duration::from_secs(1);
+        }
+    }
+    assert!(app.chat_text().is_none());
+}
+
+#[tokio::test]
 async fn streaming_reparse_invalidates_even_a_zero_length_selection_anchor() {
     let mut app = app();
     let path = app.smoke_dir.clone().unwrap();

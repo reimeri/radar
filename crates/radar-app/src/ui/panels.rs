@@ -310,17 +310,6 @@ impl App {
             .into()
     }
 
-    pub(super) fn discard_settings_edits(&mut self) {
-        let draft = if let Some(pending) = &mut self.pending_settings {
-            pending.close_on_success = false;
-            crate::io_worker::with_live_controls(&pending.submitted, &self.catalog.settings)
-        } else {
-            self.catalog.settings.clone()
-        };
-        self.reset_settings_editor(draft);
-        self.api_key_draft.clear();
-    }
-
     pub(super) fn toggle_right_panel(&mut self, panel: RightPanel) {
         let next = (self.right_panel.as_ref() != Some(&panel)).then_some(panel);
         self.set_right_panel(next);
@@ -340,7 +329,11 @@ impl App {
                 .clear_for(&self.preview.as_ref().expect("mounted preview").current.path);
         }
         if previous == Some(RightPanel::Settings) {
-            self.discard_settings_edits();
+            let settings = &self.catalog.settings;
+            self.context_limits = settings::context_limits(settings);
+            self.threshold_text = settings.compact_percent.to_string();
+            self.image_model.clone_from(&settings.images.model);
+            self.api_key_draft.clear();
         }
         if self.right_panel.is_some() {
             let moving = previous.is_none() || self.panel_motion.is_some();

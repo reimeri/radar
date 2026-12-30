@@ -165,6 +165,42 @@ impl Selection {
         let (a, b) = (self.anchor?, self.focus?);
         (a != b).then_some((a.min(b), a.max(b)))
     }
+    pub fn append_markdown(
+        &mut self,
+        entry: usize,
+        content: &mut markdown::Content,
+        suffix: &str,
+        style: markdown::Style,
+    ) -> usize {
+        let Some((a, b)) = self.anchor.zip(self.focus) else {
+            return content.push_str(suffix);
+        };
+        let (start, end) = (a.min(b), a.max(b));
+        if end.entry != entry {
+            self.invalidate_entry(entry);
+            return content.push_str(suffix);
+        }
+        let first = if start.entry == entry { start.block } else { 0 };
+        let selected = |content: &markdown::Content| {
+            let mut blocks = Vec::new();
+            crate::message_window::collect_text(
+                content.items(),
+                style,
+                first..end.block + 1,
+                &mut blocks,
+            );
+            let last = blocks.get_mut(end.block - first)?;
+            last.get(..end.byte)?;
+            last.truncate(end.byte);
+            Some(blocks)
+        };
+        let before = selected(content);
+        let from = content.push_str(suffix);
+        if before.is_none() || selected(content) != before {
+            self.clear();
+        }
+        from
+    }
     pub fn invalidate_entry(&mut self, entry: usize) {
         if let (Some(a), Some(b)) = (self.anchor, self.focus)
             && (a.entry.min(b.entry)..=a.entry.max(b.entry)).contains(&entry)

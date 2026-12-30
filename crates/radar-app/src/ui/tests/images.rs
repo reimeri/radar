@@ -98,44 +98,26 @@ async fn image_settings_credentials_and_modal_survive_real_ui_updates() {
     let mut app = app();
     dispatch(&mut app, Message::ToggleSettings).await;
     dispatch(&mut app, Message::SettingsTab(SettingsTab::Images)).await;
-    dispatch(&mut app, Message::ImageModel("invalid id".into())).await;
-    dispatch(&mut app, Message::SettingsTab(SettingsTab::Models)).await;
-    dispatch(&mut app, Message::ApplySettings).await;
-    assert_eq!(app.settings_tab, SettingsTab::Images);
-    assert!(app.error.is_none());
+    let store = app.harness.as_ref().unwrap().store.clone();
     dispatch(&mut app, Message::ImageModel("custom-image-model".into())).await;
+    dispatch(&mut app, Message::ImageModel("invalid id".into())).await;
     dispatch(
         &mut app,
         Message::ImageBackend(radar_core::image_tools::Backend::Api),
     )
     .await;
     dispatch(&mut app, Message::ImageQuality("high".into())).await;
-    dispatch(&mut app, Message::ApplySettings).await;
-    let saved = app.harness.as_ref().unwrap().store.load().unwrap().0;
-    assert_eq!(saved.settings.images.model, "custom-image-model");
-    assert_eq!(saved.settings.images.quality, "high");
-    dispatch(&mut app, Message::ImageModel("discard-me".into())).await;
-    dispatch(&mut app, Message::CancelSettings).await;
-    assert_eq!(app.settings.images.model, "custom-image-model");
+    dispatch(&mut app, Message::CloseRightPanel).await;
+    let saved = store.load().unwrap().0.settings.images;
+    assert_eq!(saved.model, "custom-image-model");
+    assert_eq!(saved.quality, "high");
+    assert_eq!(saved.backend, radar_core::image_tools::Backend::Api);
     dispatch(&mut app, Message::ToggleSettings).await;
     dispatch(&mut app, Message::ResetImageModel).await;
-    assert_eq!(
-        app.settings.images.model,
-        radar_core::image_tools::DEFAULT_API_MODEL
-    );
-    let saved = app.harness.as_ref().unwrap().store.load().unwrap().0;
-    assert_eq!(saved.settings.images.model, "custom-image-model");
-    dispatch(&mut app, Message::ApplySettings).await;
-    let saved = app.harness.as_ref().unwrap().store.load().unwrap().0;
-    assert_eq!(
-        saved.settings.images.model,
-        radar_core::image_tools::DEFAULT_API_MODEL
-    );
-    assert_eq!(
-        saved.settings.images.backend,
-        radar_core::image_tools::Backend::Api
-    );
-    assert_eq!(saved.settings.images.quality, "high");
+    let reset = store.load().unwrap().0.settings.images;
+    assert_eq!(reset.model, radar_core::image_tools::DEFAULT_API_MODEL);
+    assert_eq!(reset.backend, saved.backend);
+    assert_eq!(reset.quality, saved.quality);
     dispatch(&mut app, Message::ApiKey("private-test-key".into())).await;
     dispatch(&mut app, Message::SaveApiKey).await;
     assert!(app.api_key_configured);

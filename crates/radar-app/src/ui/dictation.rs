@@ -388,14 +388,14 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::{app, dispatch, drain, footer_key};
+    use crate::ui::tests::{app, dispatch, drain, footer_key, stored_session};
     use iced::futures::StreamExt;
 
     #[tokio::test]
     async fn only_an_explicit_stop_approves_upload_and_escape_aborts_capture() {
         let mut app = app();
         let root = app.smoke_dir.clone().unwrap();
-        dispatch(&mut app, Message::Create(root.clone())).await;
+        stored_session(&mut app, root.clone()).await;
 
         let pending = app.dictation_task(
             Target::Composer(app.current().unwrap().id.clone()),
@@ -408,7 +408,10 @@ mod tests {
             },
         );
         drain(&mut app, pending).await;
-        assert!(app.new_draft.message.is_empty());
+        let session = app.current().unwrap().id.clone();
+        dispatch(&mut app, Message::Select(session)).await;
+        assert!(app.composer_message().text.is_empty());
+        assert!(app.composer_dictation().is_some());
         assert!(!app.composer_available());
         dispatch(&mut app, Message::DiscardDictation).await;
 
@@ -454,7 +457,7 @@ mod tests {
             panic!("expected transcription result");
         };
         dispatch(&mut app, result).await;
-        assert_eq!(app.new_draft.message, "dictated");
+        assert_eq!(app.composer_message().text, "dictated");
     }
 
     #[tokio::test]

@@ -67,12 +67,10 @@ impl State {
         self.notes.values().any(|note| note.images.reading())
     }
 
-    pub(super) fn cancel_reads(&mut self, project: Option<&Path>) {
-        for (path, note) in &mut self.notes {
-            if project.is_none_or(|p| p == path) {
-                note.images.cancel_reads();
-            }
-        }
+    pub(super) fn text_paste_pending(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|path| self.notes[path].images.text_paste_pending())
     }
 
     pub(super) fn cancel_image_confirmation(&mut self) -> bool {
@@ -101,6 +99,21 @@ impl State {
 }
 
 impl App {
+    pub(super) fn cancel_note_reads(&mut self, project: Option<&Path>) {
+        let pending: Vec<_> = self
+            .notes
+            .notes
+            .iter_mut()
+            .filter(|(path, note)| project.is_none_or(|p| p == *path) && note.images.reading())
+            .map(|(path, note)| (path.clone(), note.images.cancel_reads()))
+            .collect();
+        for (path, edits) in pending {
+            for edit in edits {
+                self.edit_note(&path, edit);
+            }
+        }
+    }
+
     pub(super) fn forget_note(&mut self, project: &Path) {
         self.notes.notes.remove(project);
         if self.notes.active.as_deref() == Some(project) {
@@ -147,11 +160,9 @@ impl App {
     }
 
     pub(super) fn editable_note(&self) -> Option<&text_editor::Content> {
-        let (path, content, _) = self.note_editor()?;
-        (!self.io_busy
-            && self.notes_editable()
-            && !self.notes.notes[path].images.text_paste_pending())
-        .then_some(content)
+        let (_, content, _) = self.note_editor()?;
+        (!self.io_busy && self.notes_editable() && !self.notes.text_paste_pending())
+            .then_some(content)
     }
 
     pub(super) fn correct_note(
@@ -318,7 +329,21 @@ impl App {
                         .note_editor()
                         .is_some_and(|(active, ..)| active == path)
                 {
-                    self.edit_note(&path, action);
+                    if !matches!(
+                        action,
+                        Input::Scroll(_) | Input::Editor(text_editor::Action::Scroll { .. })
+                    ) && let Some(deferred) = self
+                        .notes
+                        .notes
+                        .get_mut(&path)
+                        .unwrap()
+                        .images
+                        .after_paste()
+                    {
+                        deferred.push(action);
+                    } else {
+                        self.edit_note(&path, action);
+                    }
                 }
             }
             Action::Loaded(path, generation, text) => {
@@ -409,7 +434,10 @@ impl App {
                     } else if let Some(dir) = Direction::from_key_press(&event) {
                         Some(text_editor::Binding::Custom(edit(Input::History(dir))))
                     } else {
-                        text_editor::Binding::from_key_press(event)
+                        crate::editor_history::clipboard_binding(
+                            text_editor::Binding::from_key_press(event),
+                            note.images.text_paste_pending(),
+                        )
                     }
                 });
         }
@@ -471,10 +499,20 @@ impl App {
                 Message::FinishDictation,
             );
             body = body.push(widget::rule::horizontal(1)).push(
-                container(control)
-                    .padding([0, 10])
-                    .align_right(Fill)
-                    .center_y(RAIL_BUTTON_SIZE + 2. * RAIL_PADDING),
+                container(
+                    row![]
+                        .push(
+                            note.images
+                                .text_paste_pending()
+                                .then(|| text("Pasting…").size(12).style(theme::muted)),
+                        )
+                        .push(control)
+                        .spacing(8)
+                        .align_y(iced::Center),
+                )
+                .padding([0, 10])
+                .align_right(Fill)
+                .center_y(RAIL_BUTTON_SIZE + 2. * RAIL_PADDING),
             );
         }
         container(body)

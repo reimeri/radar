@@ -22,7 +22,7 @@ pub(super) enum SignIn {
     Welcome,
 }
 
-fn context_limit(raw: &str) -> Result<Option<u64>, &'static str> {
+pub(super) fn context_limit(raw: &str) -> Result<Option<u64>, &'static str> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(None);
@@ -36,7 +36,7 @@ fn context_limit(raw: &str) -> Result<Option<u64>, &'static str> {
     Ok(Some(limit))
 }
 
-fn compact_percent(raw: &str) -> Result<u8, &'static str> {
+pub(super) fn compact_percent(raw: &str) -> Result<u8, &'static str> {
     raw.trim()
         .parse()
         .ok()
@@ -45,7 +45,6 @@ fn compact_percent(raw: &str) -> Result<u8, &'static str> {
 }
 
 fn field_row<'a>(
-    field: Input,
     content: impl Into<Element<'a, Message>>,
     error: Option<&'static str>,
 ) -> Element<'a, Message> {
@@ -57,7 +56,7 @@ fn field_row<'a>(
                 .style(|t| container::Style::default().color(theme::colors(t).danger)),
         );
     }
-    container(row).id(format!("row-{}", field.id())).into()
+    row.into()
 }
 
 pub(super) fn context_limits(settings: &Settings) -> HashMap<&'static str, String> {
@@ -149,25 +148,6 @@ fn status(label: &'static str, active: bool) -> Element<'static, Message> {
 }
 
 impl App {
-    pub(super) fn settings_to_save(&self) -> Result<Settings, (SettingsTab, Input)> {
-        let mut settings = self.settings.clone();
-        for model in MODELS {
-            let limit = context_limit(&self.context_limits[model.id])
-                .map_err(|_| (SettingsTab::Models, Input::Context(model.id)))?;
-            settings
-                .models
-                .get_mut(model.family)
-                .expect("catalog model")
-                .context_limit = limit;
-        }
-        settings.compact_percent = compact_percent(&self.threshold_text)
-            .map_err(|_| (SettingsTab::General, Input::Threshold))?;
-        if !settings.images.valid_model_id() {
-            return Err((SettingsTab::Images, Input::Model));
-        }
-        Ok(settings)
-    }
-
     pub(super) fn settings_panel(&self) -> Element<'_, Message> {
         let tabs = super::panels::tabs(
             self.settings_tab,
@@ -187,31 +167,7 @@ impl App {
             SettingsTab::Images => self.image_settings(),
             SettingsTab::Models => self.model_settings_table(),
         };
-        let mut panel_content =
-            column![header, scroll(settings).id("settings").height(Fill)].spacing(14);
-        if self.settings_tab != SettingsTab::Account {
-            let save = theme::primary_action(if self.pending_settings.is_some() {
-                "Saving…"
-            } else {
-                "Save"
-            })
-            .on_press_maybe(
-                self.pending_settings
-                    .is_none()
-                    .then_some(Message::ApplySettings),
-            );
-            let actions = row![
-                space().width(Fill),
-                theme::cancel("Cancel").on_press(Message::CancelSettings),
-                save
-            ]
-            .spacing(8);
-            panel_content = panel_content.push(
-                container(column![rule::horizontal(1), actions].spacing(10))
-                    .padding(iced::Padding::ZERO.right(crate::scrollbar::GUTTER)),
-            );
-        }
-        self.panel_container(panel_content)
+        self.panel_container(column![header, scroll(settings).height(Fill)].spacing(14))
     }
 
     fn model_settings_table<'a>(&'a self) -> Column<'a, Message> {
@@ -261,7 +217,7 @@ impl App {
             ))
         }];
         for model in MODELS {
-            let defaults = &self.settings.models[model.family];
+            let defaults = &self.catalog.settings.models[model.family];
             let name = column![
                 name_cell(super::model_icon(model, colors).into(), model.name),
                 ellipsized_text(model.id, 11., Some(colors.muted))
@@ -269,10 +225,7 @@ impl App {
             .spacing(2);
             let field = Input::Context(model.id);
             let value = &self.context_limits[model.id];
-            let error = self
-                .show_settings_errors
-                .then(|| context_limit(value).err())
-                .flatten();
+            let error = context_limit(value).err();
             let context = field
                 .view(&model.context_limit.to_string(), value)
                 .size(13)
@@ -304,7 +257,7 @@ impl App {
                     .into()
             };
             table = table
-                .push(field_row(field, controls, error))
+                .push(field_row(controls, error))
                 .push(rule::horizontal(1));
         }
         table = table.push(space().height(12));
@@ -317,7 +270,7 @@ impl App {
             )));
         }
         for profile in Profile::ALL {
-            let config = &self.settings.subagents[&profile];
+            let config = &self.catalog.settings.subagents[&profile];
             let selected = model(&config.model).expect("catalog model");
             let (icon, color) = match profile {
                 Profile::Review => (Icon::BookOpen, colors.warning),
@@ -486,7 +439,7 @@ impl App {
             ]
             .spacing(8)
             .align_y(Center),
-            field_row(Input::Key, key_row, key_error)
+            field_row(key_row, key_error)
         ]
         .spacing(14)
     }
@@ -658,11 +611,8 @@ impl App {
     }
 
     fn general_settings<'a>(&'a self) -> Column<'a, Message> {
-        let appearance = &self.catalog.settings;
-        let error = self
-            .show_settings_errors
-            .then(|| compact_percent(&self.threshold_text).err())
-            .flatten();
+        let settings = &self.catalog.settings;
+        let error = compact_percent(&self.threshold_text).err();
         let measure = |label, control: Element<'a, Message>, value| {
             row![
                 text(label)
@@ -683,13 +633,12 @@ impl App {
             section("SESSION DEFAULTS"),
             self.preference_row(
                 "Default model",
-                theme::dropdown(MODELS, model(&self.settings.model), |m| Message::Model(
+                theme::dropdown(MODELS, model(&settings.model), |m| Message::Model(
                     m.id.into()
                 ))
             ),
             rule::horizontal(1),
             field_row(
-                Input::Threshold,
                 self.preference_row(
                     "Auto-compact at (%)",
                     Input::Threshold
@@ -703,13 +652,12 @@ impl App {
             rule::horizontal(1),
             self.preference_row(
                 "Restore last session",
-                theme::switch(appearance.resume_last).on_toggle(Message::Resume)
+                theme::switch(settings.resume_last).on_toggle(Message::Resume)
             ),
             rule::horizontal(1),
             self.preference_row(
                 "Predict next message",
-                theme::switch(appearance.predict_next_message)
-                    .on_toggle(Message::PredictionsEnabled)
+                theme::switch(settings.predict_next_message).on_toggle(Message::PredictionsEnabled)
             ),
             space().height(8),
             section("APPEARANCE"),
@@ -720,30 +668,29 @@ impl App {
             rule::horizontal(1),
             measure(
                 "Chat text",
-                slider(12.0..=24.0, appearance.font_size, Message::Font)
+                slider(12.0..=24.0, settings.font_size, Message::Font)
                     .step(1_f32)
                     .into(),
-                appearance.font_size
+                settings.font_size
             ),
             rule::horizontal(1),
             measure(
                 "Chat width",
-                slider(480.0..=1600.0, appearance.chat_width, Message::ChatWidth)
+                slider(480.0..=1600.0, settings.chat_width, Message::ChatWidth)
                     .step(20_f32)
                     .into(),
-                appearance.chat_width
+                settings.chat_width
             ),
             rule::horizontal(1),
             self.preference_row(
                 "Hide working sessions",
-                theme::switch(appearance.hide_working_sessions).on_toggle(Message::HideWorking)
+                theme::switch(settings.hide_working_sessions).on_toggle(Message::HideWorking)
             ),
             space().height(8),
             section("SPELL CHECK"),
             self.preference_row(
                 "Enable checking",
-                theme::switch(self.settings.spellcheck.enabled)
-                    .on_toggle(Message::SpellcheckEnabled)
+                theme::switch(settings.spellcheck.enabled).on_toggle(Message::SpellcheckEnabled)
             ),
             self.preference_row("Dictionary", self.dictionary_picker())
         ]
@@ -763,7 +710,7 @@ impl App {
 
     fn dictionary_picker(&self) -> Element<'_, Message> {
         let inventory = self.spellcheck.languages.as_deref();
-        let language = &self.settings.spellcheck.language;
+        let language = &self.catalog.settings.spellcheck.language;
         let selected = DictionaryChoice {
             language,
             missing: inventory.is_some_and(|known| !known.contains(language)),
@@ -780,8 +727,7 @@ impl App {
         let picker = theme::dropdown(options, Some(selected), |choice| {
             Message::SpellcheckLanguage(choice.language.to_owned())
         });
-        if self.settings.spellcheck.enabled
-            && *language == self.catalog.settings.spellcheck.language
+        if self.catalog.settings.spellcheck.enabled
             && let Some(error) = self.spellcheck.unavailable.as_deref()
         {
             super::panel_tip(picker, error, iced::widget::tooltip::Position::Bottom)
@@ -791,7 +737,7 @@ impl App {
     }
 
     pub(super) fn image_settings(&self) -> Column<'_, Message> {
-        let images = &self.settings.images;
+        let images = &self.catalog.settings.images;
         let colors = &self.preset().colors;
         let inline = self.panel_width() >= 400.;
         let choice = |backend, label, detail| {
@@ -887,16 +833,15 @@ impl App {
                 .spacing(10),
             );
         }
-        let error = (self.show_settings_errors && !images.valid_model_id())
+        let error = (!radar_core::image_tools::valid_model_id(&self.image_model))
             .then_some("Enter an image model ID without spaces.");
         let mut model_settings = column![
             section("GENERATION & EDITING"),
             field_row(
-                Input::Model,
                 self.preference_row(
                     "API model",
                     Input::Model
-                        .view(DEFAULT_API_MODEL, &images.model)
+                        .view(DEFAULT_API_MODEL, &self.image_model)
                         .style(theme::validated_input(error.is_some()))
                         .size(13)
                         .padding(8),
@@ -905,7 +850,7 @@ impl App {
             )
         ]
         .spacing(3);
-        if images.model != DEFAULT_API_MODEL {
+        if self.image_model != DEFAULT_API_MODEL {
             let reset = theme::button(
                 Icon::RotateCcw.label(
                     text("Reset to current default")

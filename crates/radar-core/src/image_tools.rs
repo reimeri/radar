@@ -50,13 +50,13 @@ impl Default for Settings {
         }
     }
 }
-impl Settings {
-    pub fn valid_model_id(&self) -> bool {
-        !self.model.is_empty() && !self.model.chars().any(char::is_whitespace)
-    }
+pub fn valid_model_id(model: &str) -> bool {
+    !model.is_empty() && !model.chars().any(char::is_whitespace)
+}
 
+impl Settings {
     pub fn validate(&self) -> Result<()> {
-        if !self.valid_model_id() {
+        if !valid_model_id(&self.model) {
             bail!("Enter an API image model ID without whitespace");
         }
         if !QUALITIES.contains(&self.quality.as_str()) {

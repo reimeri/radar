@@ -52,6 +52,40 @@ pub fn visit_leaves(items: &[Item], f: &mut impl FnMut(&Item)) {
     }
 }
 
+pub fn collect_text(
+    items: &[Item],
+    style: markdown::Style,
+    range: Range<usize>,
+    blocks: &mut Vec<String>,
+) {
+    let plain = |t: &markdown::Text| t.spans(style).iter().map(|s| s.text.as_ref()).collect();
+    let mut index = 0;
+    visit_leaves(items, &mut |leaf| {
+        match leaf {
+            Item::Rule => return,
+            Item::CodeBlock { lines, .. } => {
+                let start = range.start.saturating_sub(index).min(lines.len());
+                let end = range.end.saturating_sub(index).min(lines.len());
+                blocks.extend(lines[start..end].iter().map(plain));
+                index += lines.len();
+                return;
+            }
+            Item::Paragraph(t) | Item::Heading(_, t) | Item::Image { alt: t, .. } => {
+                if range.contains(&index) {
+                    blocks.push(plain(t));
+                }
+            }
+            Item::DisplayMath(s) => {
+                if range.contains(&index) {
+                    blocks.push(s.clone());
+                }
+            }
+            Item::Quote(_) | Item::List { .. } | Item::Table { .. } => unreachable!("visit_leaves"),
+        }
+        index += 1;
+    });
+}
+
 fn fence_width_lines(code: &str, count: usize, plain: bool) -> Option<Vec<usize>> {
     let mut widths = Vec::new();
     let mut seen = HashSet::new();

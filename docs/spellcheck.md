@@ -5,7 +5,7 @@ with [Spellbook](https://docs.rs/spellbook/). Each field is checked when first
 shown. After that, only changes to the focused field trigger a check. If you
 switch fields before a check starts, it waits until you return.
 Spell check is on by default with US English. Open **Settings → General →
-Spell Check** to turn it off or select another dictionary, then **Save**.
+Spell Check** to turn it off or select another dictionary. Changes save automatically.
 Right-click an underlined word to see suggestions from the selected dictionary.
 The menu shows up to five single-line suggestions at a time; scroll for more.
 Choose a suggestion to insert its full text in place of just that occurrence,

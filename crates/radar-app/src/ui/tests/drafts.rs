@@ -35,9 +35,9 @@ async fn long_pastes_survive_reloading_a_shared_draft() {
     let a = format!("{}one", "λ\n".repeat(LINE_LIMIT));
     let b = format!("two\n{}", "界\n".repeat(LINE_LIMIT));
     type_message(&mut first, "A: ").await;
-    first.apply_composer_input(Input::Text(a.clone()), false, true);
+    first.apply_composer_input(Input::Text(a.clone()));
     type_message(&mut first, "\nB: ").await;
-    first.apply_composer_input(Input::Text(b.clone()), false, true);
+    first.apply_composer_input(Input::Text(b.clone()));
     type_message(&mut first, "!").await;
     dispatch(&mut first, Message::SaveDraft).await;
     let saved = first
@@ -353,8 +353,9 @@ async fn enter_during_import_sends_the_complete_draft_once() {
     assert_eq!(app.composer_message().text, format!("Review: {report}"));
     type_message(&mut app, " / ").await;
     let _ = app.update(Message::Paste);
+    type_message(&mut app, " next").await;
     press_composer_enter(&mut app).await;
-    assert_eq!(app.composer_message().text, format!("Review: {report} / "));
+    assert!(store.load_session(&paste_id).unwrap().entries.is_empty());
     dispatch(
         &mut app,
         Message::AttachmentLoaded(Ok(crate::attachments::Input::Text("pasted prompt".into()))),
@@ -362,7 +363,7 @@ async fn enter_during_import_sends_the_complete_draft_once() {
     .await;
     assert_eq!(
         store.load_session(&paste_id).unwrap().entries[0].text,
-        format!("Review: {report} / pasted prompt")
+        format!("Review: {report} / pasted prompt next")
     );
 
     stored_session(&mut app, root.clone()).await;
@@ -383,6 +384,7 @@ async fn enter_during_import_sends_the_complete_draft_once() {
     std::fs::write(&first_doc, b"document").unwrap();
     std::fs::write(&last_vid, b"video").unwrap();
     let _ = app.update(Message::Paste);
+    type_message(&mut app, " after paths").await;
     let task = app.update(Message::AttachmentPaths(vec![
         first_doc,
         root.join("missing"),
@@ -392,7 +394,7 @@ async fn enter_during_import_sends_the_complete_draft_once() {
     drain(&mut app, task).await;
     assert!(app.error.is_some());
     assert!(store.load_session(&cancel_id).unwrap().entries.is_empty());
-    assert_eq!(app.editor.text(), "before edit");
+    assert_eq!(app.editor.text(), "before edit after paths");
     assert!(matches!(
         &app.attachments[1..],
         [ChatAttachment::File(first), ChatAttachment::File(last)]

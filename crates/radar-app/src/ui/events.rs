@@ -48,17 +48,15 @@ impl App {
                     self.sidebar_epoch = self.sidebar_epoch.wrapping_add(1);
                     let delta = position.x - start;
                     if right {
-                        let value = (width - delta).clamp(260., self.max_panel_width().max(260.));
+                        let value = (width - delta).clamp(MIN_PANEL_WIDTH, self.max_panel_width());
                         if self.right_panel == Some(RightPanel::Browser) {
                             self.browser.expanded = false;
                         }
                         self.catalog.settings.settings_width = value;
-                        self.settings.settings_width = value;
                     } else {
-                        let limit = (self.window_width * 0.4).clamp(160., 600.);
-                        let value = (width + delta).clamp(160., limit);
+                        let value =
+                            (width + delta).clamp(MIN_SIDEBAR_WIDTH, self.max_sidebar_width());
                         self.catalog.settings.sidebar_width = value;
-                        self.settings.sidebar_width = value;
                     }
                 }
             }

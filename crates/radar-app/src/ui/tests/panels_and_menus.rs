@@ -404,6 +404,13 @@ async fn right_panel_resizes_from_its_visible_width_up_to_half_the_window() {
     dispatch(&mut app, start_drag(divider)).await;
     dispatch(&mut app, move_to(divider + 25.)).await;
     assert_eq!(app.panel_width(), cap - 25.);
+
+    app.window_width = 860.;
+    assert!(app.center_dimensions().1 >= MIN_CHAT_WIDTH);
+    assert!(app.sidebar_width() >= MIN_SIDEBAR_WIDTH);
+    assert!(app.panel_width() >= MIN_PANEL_WIDTH);
+    app.window_width = 1920.;
+    assert!(app.panel_width() > MIN_PANEL_WIDTH);
 }
 
 #[tokio::test]

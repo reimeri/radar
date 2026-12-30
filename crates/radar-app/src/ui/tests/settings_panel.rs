@@ -74,113 +74,47 @@ async fn theme_previews_are_transient_until_confirmed() {
     dispatch(&mut app, Message::ShowThemes).await;
     dispatch(&mut app, footer_key(Named::ArrowDown)).await;
     dispatch(&mut app, footer_key(Named::Enter)).await;
-    dispatch(&mut app, Message::CancelSettings).await;
+    dispatch(&mut app, Message::CloseRightPanel).await;
     assert_eq!(app.theme(), preview);
     assert_eq!(store.load().unwrap().0.settings.theme, preview.name());
 }
 
 #[tokio::test]
-async fn dismissing_settings_discards_drafts_but_keeps_saved_values() {
-    for (dismiss, saved_fast) in [
-        (Message::CancelSettings, false),
-        (Message::ToggleAgents, true),
-    ] {
-        let mut app = app();
-        let model = ASTRA.family;
-        dispatch(&mut app, Message::ToggleSettings).await;
-        dispatch(&mut app, Message::ModelFast(model.into(), saved_fast)).await;
-        dispatch(&mut app, Message::ModelContext(ASTRA.id, "128000".into())).await;
-        dispatch(&mut app, Message::Threshold("75".into())).await;
-        dispatch(&mut app, Message::ApplySettings).await;
-        assert!(app.right_panel != Some(RightPanel::Settings));
-
-        dispatch(&mut app, Message::ToggleSettings).await;
-        dispatch(&mut app, Message::ModelFast(model.into(), !saved_fast)).await;
-        dispatch(&mut app, Message::ModelContext(ASTRA.id, "invalid".into())).await;
-        dispatch(&mut app, Message::Threshold("42".into())).await;
-        dispatch(&mut app, Message::ApiKey("unsaved-key".into())).await;
-        let predictions = !app.catalog.settings.predict_next_message;
-        dispatch(&mut app, Message::PredictionsEnabled(predictions)).await;
-        dispatch(&mut app, Message::Font(19.)).await;
-        assert_eq!(app.catalog.settings.models[model].fast, saved_fast);
-
-        dispatch(&mut app, dismiss).await;
-        assert!(app.right_panel != Some(RightPanel::Settings));
-        assert!(app.api_key_draft.is_empty());
-        dispatch(&mut app, Message::ToggleSettings).await;
-        assert!(app.right_panel == Some(RightPanel::Settings));
-        assert_eq!(app.settings.models[model].fast, saved_fast);
-        assert_eq!(app.context_limits[ASTRA.id], "128000");
-        assert_eq!(app.threshold_text, "75");
-        assert_eq!(app.settings.font_size, 19.);
-        let saved = app.harness.as_ref().unwrap().store.load().unwrap().0;
-        assert_eq!(saved.settings.models[model].fast, saved_fast);
-        assert_eq!(saved.settings.predict_next_message, predictions);
-        assert_eq!(saved.settings.font_size, 19.);
-    }
-}
-
-#[tokio::test]
-async fn save_closes_settings_only_after_success_and_autosave_keeps_it_open() {
+async fn settings_autosave_valid_edits_independently_across_panel_changes() {
     let mut app = app();
-    app.right_panel = Some(RightPanel::Settings);
-    dispatch(&mut app, Message::Font(17.)).await;
-    assert!(app.right_panel == Some(RightPanel::Settings));
-    dispatch(&mut app, Message::ModelContext(LUNA.id, "240000".into())).await;
-    for invalid in ["invalid", "0"] {
-        dispatch(&mut app, Message::ModelContext(ASTRA.id, invalid.into())).await;
-        dispatch(&mut app, Message::SettingsTab(SettingsTab::Images)).await;
-        dispatch(&mut app, Message::ApplySettings).await;
-        assert!(app.right_panel == Some(RightPanel::Settings));
-        assert_eq!(app.settings_tab, SettingsTab::Models);
-        assert!(app.show_settings_errors);
-        assert!(app.error.is_none());
-    }
+    let store = app.harness.as_ref().unwrap().store.clone();
+    dispatch(&mut app, Message::ToggleSettings).await;
+    dispatch(&mut app, Message::Threshold("75".into())).await;
     dispatch(&mut app, Message::ModelContext(ASTRA.id, "128000".into())).await;
     dispatch(&mut app, Message::Threshold("120".into())).await;
-    dispatch(&mut app, Message::ApplySettings).await;
-    assert_eq!(app.settings_tab, SettingsTab::General);
-    assert!(app.error.is_none());
-    dispatch(&mut app, Message::Threshold("75".into())).await;
-    let save = app.update(Message::ApplySettings);
-    assert!(
-        app.right_panel == Some(RightPanel::Settings),
-        "wait for persistence before closing"
-    );
-    drain(&mut app, save).await;
-    assert!(app.right_panel != Some(RightPanel::Settings));
-    assert!(app.error.is_none());
-    let h = app.harness.as_ref().unwrap().clone();
-    let saved = h.store.load().unwrap().0.settings;
+    dispatch(&mut app, Message::ModelContext(ASTRA.id, "invalid".into())).await;
+    let enabled = !app.catalog.settings.spellcheck.enabled;
+    let predictions = !app.catalog.settings.predict_next_message;
+    dispatch(&mut app, Message::PredictionsEnabled(predictions)).await;
+    let spell = app.update(Message::SpellcheckEnabled(enabled));
+    let context = app.update(Message::ModelContext(LUNA.id, "240000".into()));
+    assert!(app.right_panel == Some(RightPanel::Settings));
+    dispatch(&mut app, Message::ToggleAgents).await;
+    drain(&mut app, context).await;
+    drain(&mut app, spell).await;
+    let saved = store.load().unwrap().0.settings;
+    assert_eq!(saved.predict_next_message, predictions);
+    assert_eq!(saved.spellcheck.enabled, enabled);
     assert_eq!(saved.compact_percent, 75);
     assert_eq!(saved.context_limit(ASTRA.id), 128_000);
     assert_eq!(saved.context_limit(LUNA.id), 240_000);
-
     dispatch(&mut app, Message::ToggleSettings).await;
-    assert!(!app.show_settings_errors);
+    assert_eq!(app.threshold_text, "75");
+    assert_eq!(app.context_limits[ASTRA.id], "128000");
     dispatch(&mut app, Message::ModelContext(ASTRA.id, String::new())).await;
-    dispatch(&mut app, Message::ApplySettings).await;
-    let saved = h.store.load().unwrap().0.settings;
-    assert_eq!(saved.context_limit(ASTRA.id), ASTRA.context_limit);
-    assert_eq!(saved.context_limit(LUNA.id), 240_000);
+    assert_eq!(
+        store.load().unwrap().0.settings.context_limit(ASTRA.id),
+        ASTRA.context_limit
+    );
 }
 
 #[tokio::test]
-async fn successful_settings_save_does_not_close_an_untouched_reopened_panel() {
-    let mut app = app();
-    dispatch(&mut app, Message::ToggleSettings).await;
-    dispatch(&mut app, Message::Threshold("65".into())).await;
-    let apply = app.update(Message::ApplySettings);
-    dispatch(&mut app, Message::CancelSettings).await;
-    dispatch(&mut app, Message::ToggleSettings).await;
-    drain(&mut app, apply).await;
-    assert!(app.right_panel == Some(RightPanel::Settings));
-    assert_eq!(app.threshold_text, "65");
-    assert_eq!(app.catalog.settings.compact_percent, 65);
-}
-
-#[tokio::test]
-async fn subagent_edits_are_staged_and_saved_independently() {
+async fn subagent_edits_autosave_independently() {
     let mut app = app();
     let review = Profile::Review;
     let luna_effort = LUNA
@@ -202,15 +136,13 @@ async fn subagent_edits_are_staged_and_saved_independently() {
     assert!(
         ASTRA
             .efforts
-            .contains(&app.settings.subagents[&review].effort.as_str())
+            .contains(&app.catalog.settings.subagents[&review].effort.as_str())
     );
     dispatch(
         &mut app,
         Message::SubagentEffort(review, astra_effort.into()),
     )
     .await;
-    assert_eq!(app.catalog.settings.subagents[&review], review.defaults());
-    dispatch(&mut app, Message::ApplySettings).await;
     let saved = app
         .harness
         .as_ref()
@@ -257,7 +189,6 @@ async fn session_overrides_survive_reselection_without_changing_model_defaults()
     .await;
     dispatch(&mut app, Message::ModelFast(ASTRA.family.into(), true)).await;
     dispatch(&mut app, Message::Model(ASTRA.id.into())).await;
-    dispatch(&mut app, Message::ApplySettings).await;
     let (catalog, _, _) = h.store.load().unwrap();
     assert_eq!(catalog.settings.model, ASTRA.id);
     assert_eq!(catalog.settings.models[ASTRA.family].effort, astra_effort);

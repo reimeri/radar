@@ -40,7 +40,7 @@ use account_limits::{ResetCheck, ResetState};
 use sidebar::{CollapsedList, CollapsedSection, SidebarRow};
 
 use crate::activity::{self, Role as ActivityRole, Row as ActivityRow};
-use crate::editor_history::{Direction, Draft as DraftKey, DraftHistories};
+use crate::editor_history::{Direction, Draft as DraftKey, DraftHistories, EditorChange};
 use crate::io_worker::Lane;
 use crate::scrollbar::scroll;
 use crate::session_wave::Status as SessionStatus;
@@ -81,7 +81,7 @@ use radar_core::{
     shell::CommandStatus,
     store::{
         Catalog, Entry, EntryKind, FilingKind, NewSessionDraft, PanelShortcut, Project, Session,
-        SessionSummary, Settings, Store, UserMessage,
+        SessionSummary, Store, UserMessage,
     },
 };
 use std::{
@@ -130,11 +130,6 @@ struct ChatPosition {
     message: Option<(String, crate::message_window::Heights)>,
 }
 
-struct PendingSettings {
-    submitted: Settings,
-    close_on_success: bool,
-}
-
 struct DraftSave {
     generation: u64,
     cancel: Arc<AtomicBool>,
@@ -143,13 +138,6 @@ struct DraftSave {
 struct Eviction {
     recheck: bool,
     cancel: Arc<AtomicBool>,
-}
-
-#[derive(Clone, Debug)]
-pub enum SettingsSave {
-    Saved,
-    NotSaved(String),
-    PublishedButNotSynced(String),
 }
 
 fn storage_error(message: &str, error: radar_core::Error) -> String {
@@ -164,6 +152,9 @@ fn storage_error(message: &str, error: radar_core::Error) -> String {
 type PendingLogin = Arc<tokio::sync::Mutex<Option<Login>>>;
 
 const RAIL_WIDTH: f32 = 50.;
+const MIN_CHAT_WIDTH: f32 = 360.;
+const MIN_PANEL_WIDTH: f32 = 260.;
+const MIN_SIDEBAR_WIDTH: f32 = 160.;
 const RAIL_BUTTON_SIZE: f32 = 34.;
 const RAIL_PADDING: f32 = 14.;
 const DIVIDER_HIT_WIDTH: f32 = 5.;
@@ -292,7 +283,7 @@ pub struct App {
     draft_retry_secs: u64,
     tasks: Vec<Task<Message>>,
     io_busy: bool,
-    pending_selection: Option<Selection>,
+    pending_selection: Option<(Selection, Option<String>)>,
     switching_session: bool,
     sending: HashMap<String, DraftKey>,
     send_after_import: Option<String>,
@@ -350,11 +341,9 @@ pub struct App {
     chat_positions: HashMap<String, ChatPosition>,
     settings_tab: SettingsTab,
     notice: Option<(String, std::time::Instant)>,
-    settings: Settings,
-    pending_settings: Option<PendingSettings>,
     context_limits: HashMap<&'static str, String>,
     threshold_text: String,
-    show_settings_errors: bool,
+    image_model: String,
     modal: Option<Modal>,
     modal_input: String,
     project_request: u64,
@@ -488,7 +477,6 @@ pub enum Message {
     ImageModel(String),
     ImageQuality(String),
     ResetImageModel,
-    CancelSettings,
     ApiKey(String),
     SaveApiKey,
     RemoveApiKey,
@@ -575,12 +563,9 @@ pub enum Message {
         session: String,
         entry: String,
     },
-    ApplySettings,
     CatalogSaved(Result<(), String>),
-    SettingsSaved(SettingsSave),
     SettingsTab(SettingsTab),
     Model(String),
-    WelcomeModel(&'static str),
     ModelEffort(String, String),
     ModelFast(String, bool),
     ModelContext(&'static str, String),
@@ -728,10 +713,11 @@ impl App {
         } else {
             None
         };
-        let settings = catalog.settings.clone();
-        let io = crate::io_worker::Worker::new(catalog.clone());
         let mut app = Self {
             harness,
+            context_limits: settings::context_limits(&catalog.settings),
+            threshold_text: catalog.settings.compact_percent.to_string(),
+            image_model: catalog.settings.images.model.clone(),
             catalog,
             sessions: vec![],
             current_session: None,
@@ -763,7 +749,7 @@ impl App {
             sidebar_epoch: 0,
             sidebar_keys: HashMap::new(),
             next_sidebar_key: sidebar::Section::ALL.len(),
-            io,
+            io: crate::io_worker::Worker::new(),
             evictions: HashMap::new(),
             catalog_save_after_delete: None,
             catalog_save_serial: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -823,16 +809,11 @@ impl App {
             message_heights: HashMap::new(),
             prompt_windows: HashMap::new(),
             browser: Default::default(),
-            pending_settings: None,
             changes: Default::default(),
             worktrees: Default::default(),
             chat_positions: HashMap::new(),
             settings_tab: SettingsTab::Account,
             notice: None,
-            context_limits: settings::context_limits(&settings),
-            threshold_text: settings.compact_percent.to_string(),
-            show_settings_errors: false,
-            settings,
             modal: None,
             modal_input: String::new(),
             project_request: 0,
@@ -1114,9 +1095,11 @@ impl App {
         }
         if let Some(previous) = previous {
             let old = &previous.entries;
+            let style = theme::markdown_style(&self.preset().theme);
             for (index, entry) in old.changes(&snapshot.entries) {
-                self.chat_selection.borrow_mut().invalidate_entry(index);
+                let mut selection = self.chat_selection.borrow_mut();
                 let Some(entry) = entry else {
+                    selection.invalidate_entry(index);
                     continue;
                 };
                 if index < old.len()
@@ -1135,8 +1118,9 @@ impl App {
                     let was_eager = markdown.window.is_none();
                     let from = if let Some(suffix) = entry.text.strip_prefix(&markdown.source.text)
                     {
-                        markdown.content.push_str(suffix)
+                        selection.append_markdown(index, &mut markdown.content, suffix, style)
                     } else {
+                        selection.invalidate_entry(index);
                         markdown.content = markdown::Content::parse(&entry.text);
                         markdown.window = None;
                         markdown.eager_heights.get_mut().clear();
@@ -1161,6 +1145,8 @@ impl App {
                         );
                     }
                     markdown.refresh_images();
+                } else {
+                    selection.invalidate_entry(index);
                 }
             }
         } else {
@@ -1234,23 +1220,17 @@ impl App {
             let catalog = self.catalog.clone();
             let serial = self.catalog_save_serial.clone();
             let generation = serial.fetch_add(1, Ordering::AcqRel) + 1;
-            self.tasks.push(self.io.run_catalog(move |writer| {
+            self.tasks.push(self.io.run_in([Lane::Catalog], move || {
                 if serial.load(Ordering::Acquire) != generation {
                     return Message::CatalogSaved(Ok(()));
                 }
-                Message::CatalogSaved(writer.save_state(&store, catalog).map_err(|e| {
+                Message::CatalogSaved(store.save_catalog(&catalog).map_err(|e| {
                     format!(
                         "Could not save settings: {e:#}. Fix storage and retry before quitting."
                     )
                 }))
             }));
         }
-    }
-    fn reset_settings_editor(&mut self, settings: Settings) {
-        self.show_settings_errors = false;
-        self.context_limits = settings::context_limits(&settings);
-        self.threshold_text = settings.compact_percent.to_string();
-        self.settings = settings;
     }
     fn remember_chat_position(&mut self) {
         if self.auto_scroll {
@@ -1289,12 +1269,23 @@ impl App {
         self.chat_selection.borrow_mut().clear();
         self.footer_menu_open = false;
         self.worktrees.popup = None;
+        if self.imports.text_paste_pending() {
+            self.cancel_import_send("Pending send cancelled because the draft changed.");
+            self.pending_selection = Some((selection, fork_entry));
+            return;
+        }
         if (self.io_busy && (self.switching_session || !self.sending_message()))
             || (!matches!(selection, Selection::Session(_)) && self.sending_new())
         {
             if fork_entry.is_none() {
-                self.pending_selection = Some(selection);
+                self.pending_selection = Some((selection, None));
             }
+            return;
+        }
+        if self.composer_dictation().is_some()
+            && fork_entry.is_none()
+            && matches!(&selection, Selection::Session(id) if self.selected.as_ref() == Some(id))
+        {
             return;
         }
         if self.block_dictation_navigation() {
@@ -1574,11 +1565,15 @@ impl App {
         {
             self.image_view.invalidate_return();
         }
-        if !self.io_busy && !self.closing && !self.close_requested {
-            if let Some(selection) = self.pending_selection.take() {
+        if !self.io_busy
+            && !self.closing
+            && !self.close_requested
+            && !self.imports.text_paste_pending()
+        {
+            if let Some((selection, fork_entry)) = self.pending_selection.take() {
                 if !matches!(&selection, Selection::Session(id) if !self.sessions.iter().any(|s| s.id == *id))
                 {
-                    self.select(selection);
+                    self.select_with_fork(selection, fork_entry);
                 }
             } else if let Some(id) = self.notification_selection.take()
                 && self.sessions.iter().any(|s| s.id == id)
@@ -1633,7 +1628,6 @@ impl App {
             && !self.notes.image_io_pending()
             && !self.io_busy
             && self.sending.is_empty()
-            && self.pending_settings.is_none()
             && !self.closing
         {
             self.close_requested = false;
@@ -1697,8 +1691,20 @@ impl App {
                     | Message::Favorite(_)
                     | Message::StashProject(_)
                     | Message::TogglePanelPin(_)
-                    | Message::ApplySettings
-                    | Message::WelcomeModel(_)
+                    | Message::Model(_)
+                    | Message::ModelEffort(..)
+                    | Message::ModelFast(..)
+                    | Message::SubagentModel(..)
+                    | Message::SubagentEffort(..)
+                    | Message::SubagentFast(..)
+                    | Message::ModelContext(..)
+                    | Message::Threshold(_)
+                    | Message::SpellcheckEnabled(_)
+                    | Message::SpellcheckLanguage(_)
+                    | Message::ImageBackend(_)
+                    | Message::ImageModel(_)
+                    | Message::ImageQuality(_)
+                    | Message::ResetImageModel
                     | Message::Theme(_)
                     | Message::Font(_)
                     | Message::ChatWidth(_)
@@ -1708,35 +1714,6 @@ impl App {
             )
         {
             return Task::none();
-        }
-        if let Some(pending) = &mut self.pending_settings
-            && matches!(
-                message,
-                Message::Model(_)
-                    | Message::ModelEffort(_, _)
-                    | Message::ModelFast(_, _)
-                    | Message::SubagentModel(_, _)
-                    | Message::SubagentEffort(_, _)
-                    | Message::SubagentFast(_, _)
-                    | Message::ModelContext(_, _)
-                    | Message::Threshold(_)
-                    | Message::SpellcheckEnabled(_)
-                    | Message::SpellcheckLanguage(_)
-                    | Message::ImageBackend(_)
-                    | Message::ImageModel(_)
-                    | Message::ImageQuality(_)
-                    | Message::ResetImageModel
-                    | Message::SettingsTab(_)
-                    | Message::ApiKey(_)
-                    | Message::Theme(_)
-                    | Message::Font(_)
-                    | Message::ChatWidth(_)
-                    | Message::Resume(_)
-                    | Message::PredictionsEnabled(_)
-                    | Message::HideWorking(_)
-            )
-        {
-            pending.close_on_success = false;
         }
         if self.current().is_some_and(|s| s.child.is_some())
             && matches!(
@@ -1791,7 +1768,10 @@ impl App {
             Message::DiscardDictation => return self.leave_dictation(),
             Message::Dictated(id, result) => return self.dictated(id, result),
             Message::ExpandPaste(at) => {
-                if self.composer_available() && self.histories.active.pastes.get(at).is_some() {
+                if self.composer_available()
+                    && !self.imports.text_paste_pending()
+                    && self.histories.active.pastes.get(at).is_some()
+                {
                     self.cancel_import_send("Pending send cancelled because you edited the draft.");
                     self.expand_paste(at);
                     return widget::operation::focus("composer");
@@ -1941,8 +1921,18 @@ impl App {
                     }
                 }
             }
-            Message::SpellcheckEnabled(enabled) => self.settings.spellcheck.enabled = enabled,
-            Message::SpellcheckLanguage(language) => self.settings.spellcheck.language = language,
+            Message::SpellcheckEnabled(enabled) => {
+                self.catalog.settings.spellcheck.enabled = enabled;
+                self.spellcheck.settings_changed();
+                self.discover_dictionaries();
+                self.save_catalog();
+            }
+            Message::SpellcheckLanguage(language) => {
+                self.catalog.settings.spellcheck.language = language;
+                self.spellcheck.settings_changed();
+                self.discover_dictionaries();
+                self.save_catalog();
+            }
             Message::CheckSpelling(revision, text) => {
                 let language = self.catalog.settings.spellcheck.language.clone();
                 return self
@@ -1953,18 +1943,29 @@ impl App {
             Message::Spellcheck(spellcheck::Message::Checked(revision, report)) => {
                 self.spellcheck.complete(revision, report);
             }
-            Message::ImageBackend(backend) => self.settings.images.backend = backend,
-            Message::ImageModel(model) => self.settings.images.model = model,
-            Message::ImageQuality(quality) => self.settings.images.quality = quality,
-            Message::ResetImageModel => {
-                self.settings.images.model = radar_core::image_tools::DEFAULT_API_MODEL.into()
+            Message::ImageBackend(backend) => {
+                self.catalog.settings.images.backend = backend;
+                self.save_catalog();
             }
-            Message::CancelSettings => {
-                if self.right_panel == Some(RightPanel::Settings) {
-                    self.set_right_panel(None);
-                } else {
-                    self.discard_settings_edits();
+            Message::ImageModel(model) => {
+                self.image_model = model;
+                if radar_core::image_tools::valid_model_id(&self.image_model) {
+                    self.catalog
+                        .settings
+                        .images
+                        .model
+                        .clone_from(&self.image_model);
+                    self.save_catalog();
                 }
+            }
+            Message::ImageQuality(quality) => {
+                self.catalog.settings.images.quality = quality;
+                self.save_catalog();
+            }
+            Message::ResetImageModel => {
+                return self.update_inner(Message::ImageModel(
+                    radar_core::image_tools::DEFAULT_API_MODEL.into(),
+                ));
             }
             Message::ApiKey(key) => self.api_key_draft = key,
             Message::SaveApiKey | Message::RemoveApiKey => {
@@ -2021,7 +2022,6 @@ impl App {
                         if let Some(notice) = notice {
                             self.notice = Some((notice, std::time::Instant::now()));
                         }
-                        self.imports.left_composer();
                         self.project_motion = match &selection {
                             Selection::Draft(_, Some(source)) if self.current().is_none() => {
                                 Some(new_session::Motion::new(*source))
@@ -2617,39 +2617,20 @@ impl App {
                 {
                     return Task::none();
                 }
-                let recheck = match message {
-                    Message::Editor(action) => {
-                        self.imports.last_paste = None;
-                        let cursor = self.editor.cursor();
-                        let recheck = self.histories.active.perform(&mut self.editor, action);
-                        if recheck.is_none() && self.editor.cursor() != cursor {
-                            self.imports.selection_epoch += 1;
-                        }
-                        recheck
-                    }
+                let change = match message {
+                    Message::Editor(action) => EditorChange::Native(action),
                     Message::EditorScroll(scroll) => {
                         scroll.apply(&mut self.editor);
-                        None
+                        return Task::none();
                     }
-                    Message::DeletePreviousWord => {
-                        self.histories.active.delete_word(&mut self.editor)
-                    }
-                    Message::ComposerHistory(direction) => {
-                        if !self.histories.active.replay(&mut self.editor, direction) {
-                            return Task::none();
-                        }
-                        Some(spellcheck::Recheck::default())
-                    }
+                    Message::DeletePreviousWord => EditorChange::DeleteWord,
+                    Message::ComposerHistory(direction) => EditorChange::History(direction),
                     _ => unreachable!("editor message"),
                 };
-                if recheck.is_some() {
-                    self.file_completion.scan_skills(&self.editor);
-                }
-                self.file_completion.cursor_moved(&self.editor);
-                if let Some(change) = recheck {
-                    self.composer_edited(change);
+                if !scrolling && let Some(deferred) = self.imports.after_paste() {
+                    deferred.push(change);
                 } else {
-                    self.spellcheck.draft.update(&self.editor, None);
+                    self.apply_composer_change(change);
                 }
             }
             Message::AcceptPrediction(owner, prediction) => {
@@ -2722,90 +2703,10 @@ impl App {
                     self.discover_dictionaries();
                 }
             }
-            Message::ApplySettings => {
-                if self.pending_settings.is_some() {
-                    return Task::none();
-                }
-                let submitted = match self.settings_to_save() {
-                    Ok(settings) => settings,
-                    Err((tab, field)) => {
-                        self.show_settings_errors = true;
-                        let switch = self.update_inner(Message::SettingsTab(tab));
-                        return Task::batch([
-                            switch,
-                            widget::operation::focus(field.id()),
-                            crate::scrollbar::reveal("settings", format!("row-{}", field.id())),
-                        ]);
-                    }
-                };
-                if let Err(e) = submitted.validate() {
-                    self.error = Some(e.to_string());
-                } else if let Some(h) = &self.harness {
-                    let store = h.store.clone();
-                    self.pending_settings = Some(PendingSettings {
-                        submitted: submitted.clone(),
-                        close_on_success: self.right_panel == Some(RightPanel::Settings),
-                    });
-                    self.tasks.push(self.io.run_catalog(move |writer| {
-                        Message::SettingsSaved(match writer.apply(&store, submitted) {
-                            Ok(()) => SettingsSave::Saved,
-                            Err(e) if e.is::<radar_core::store::PublishedButNotSynced>() =>
-                                SettingsSave::PublishedButNotSynced(storage_error("Settings applied but may not survive a crash. Check disk space and save again.", e)),
-                            Err(e) => SettingsSave::NotSaved(storage_error("Could not save settings. Check disk space and permissions, then save again.", e)),
-                        })
-                    }));
-                }
-            }
             Message::CatalogSaved(result) => self.fail(result),
-            Message::SettingsSaved(result) => {
-                let pending = self
-                    .pending_settings
-                    .take()
-                    .expect("one Settings save in flight");
-                if !matches!(result, SettingsSave::NotSaved(_)) {
-                    let spellcheck_changed =
-                        pending.submitted.spellcheck != self.catalog.settings.spellcheck;
-                    self.catalog.settings = crate::io_worker::with_live_controls(
-                        &pending.submitted,
-                        &self.catalog.settings,
-                    );
-                    if spellcheck_changed {
-                        self.spellcheck.settings_changed();
-                        self.discover_dictionaries();
-                    }
-                }
-                match result {
-                    SettingsSave::Saved
-                        if pending.close_on_success
-                            && self.right_panel == Some(RightPanel::Settings) =>
-                    {
-                        self.set_right_panel(None);
-                    }
-                    SettingsSave::Saved => {}
-                    SettingsSave::NotSaved(error) | SettingsSave::PublishedButNotSynced(error) => {
-                        if self.close_requested && matches!(self.modal, Some(Modal::Quit)) {
-                            self.modal = None;
-                        }
-                        self.close_requested = false;
-                        self.error = Some(error);
-                    }
-                }
-            }
-            Message::Model(value) => self.settings.model = value,
-            Message::WelcomeModel(id) => {
-                self.settings.model = id.into();
-                self.catalog.settings.model = id.into();
-                if let Some(h) = &self.harness {
-                    let store = h.store.clone();
-                    let settings = self.catalog.settings.clone();
-                    self.tasks.push(self.io.run_catalog(move |writer| {
-                        Message::CatalogSaved(writer.apply(&store, settings).map_err(|e| {
-                            format!(
-                                "Could not save the default model: {e:#}. Select it again to retry."
-                            )
-                        }))
-                    }));
-                }
+            Message::Model(value) => {
+                self.catalog.settings.model = value;
+                self.save_catalog();
             }
             Message::SettingsTab(tab) => {
                 if tab == SettingsTab::General && self.settings_tab != tab {
@@ -2814,21 +2715,26 @@ impl App {
                 self.settings_tab = tab;
             }
             Message::ModelEffort(id, effort) => {
-                self.settings
+                self.catalog
+                    .settings
                     .models
                     .get_mut(&id)
                     .expect("catalog model")
-                    .effort = effort
+                    .effort = effort;
+                self.save_catalog();
             }
             Message::ModelFast(id, fast) => {
-                self.settings
+                self.catalog
+                    .settings
                     .models
                     .get_mut(&id)
                     .expect("catalog model")
-                    .fast = fast
+                    .fast = fast;
+                self.save_catalog();
             }
             Message::SubagentModel(profile, model) => {
                 let config = self
+                    .catalog
                     .settings
                     .subagents
                     .get_mut(&profile)
@@ -2837,22 +2743,27 @@ impl App {
                 model.reconcile_options(
                     &mut config.effort,
                     &mut config.fast,
-                    &self.settings.models[model.family].effort,
+                    &self.catalog.settings.models[model.family].effort,
                 );
+                self.save_catalog();
             }
             Message::SubagentEffort(profile, effort) => {
-                self.settings
+                self.catalog
+                    .settings
                     .subagents
                     .get_mut(&profile)
                     .expect("built-in profile")
                     .effort = effort;
+                self.save_catalog();
             }
             Message::SubagentFast(profile, fast) => {
-                self.settings
+                self.catalog
+                    .settings
                     .subagents
                     .get_mut(&profile)
                     .expect("built-in profile")
                     .fast = fast;
+                self.save_catalog();
             }
             Message::NoticeDismiss => self.notice = None,
             Message::NoticeTick => {
@@ -2865,9 +2776,26 @@ impl App {
                 }
             }
             Message::ModelContext(id, value) => {
+                let limit = settings::context_limit(&value);
                 self.context_limits.insert(id, value);
+                if let Ok(limit) = limit {
+                    let family = model(id).expect("catalog model").family;
+                    self.catalog
+                        .settings
+                        .models
+                        .get_mut(family)
+                        .expect("catalog model")
+                        .context_limit = limit;
+                    self.save_catalog();
+                }
             }
-            Message::Threshold(value) => self.threshold_text = value,
+            Message::Threshold(value) => {
+                self.threshold_text = value;
+                if let Ok(percent) = settings::compact_percent(&self.threshold_text) {
+                    self.catalog.settings.compact_percent = percent;
+                    self.save_catalog();
+                }
+            }
             Message::Ignore => {}
             Message::ShowThemes => {
                 self.context_menu = Some(ContextMenu::Themes(None));
@@ -2880,7 +2808,6 @@ impl App {
             }
             Message::Theme(name) => {
                 self.context_menu = None;
-                self.settings.theme = name.to_owned();
                 self.catalog.settings.theme = name.to_owned();
                 self.save_catalog();
             }
@@ -2890,7 +2817,6 @@ impl App {
                 }
                 self.view_epoch = self.view_epoch.wrapping_add(1);
                 self.message_heights.clear();
-                self.settings.font_size = value;
                 self.catalog.settings.font_size = value;
                 self.save_catalog();
             }
@@ -2900,17 +2826,14 @@ impl App {
                 }
                 self.view_epoch = self.view_epoch.wrapping_add(1);
                 self.message_heights.clear();
-                self.settings.chat_width = value;
                 self.catalog.settings.chat_width = value;
                 self.save_catalog();
             }
             Message::Resume(value) => {
-                self.settings.resume_last = value;
                 self.catalog.settings.resume_last = value;
                 self.save_catalog();
             }
             Message::PredictionsEnabled(value) => {
-                self.settings.predict_next_message = value;
                 self.catalog.settings.predict_next_message = value;
                 if let Some(h) = &self.harness {
                     h.set_predictions_enabled(value);
@@ -2918,7 +2841,6 @@ impl App {
                 self.save_catalog();
             }
             Message::HideWorking(value) => {
-                self.settings.hide_working_sessions = value;
                 self.catalog.settings.hide_working_sessions = value;
                 self.collapsed[CollapsedSection::Working as usize].open = false;
                 self.prepare_sidebar();
@@ -3418,12 +3340,18 @@ impl App {
             }
             Message::Logout => self.modal = Some(Modal::Logout),
             Message::SidebarBranch(path, branch) => {
+                if self.sidebar_branches.get(&path) == branch.as_ref() {
+                    return Task::none();
+                }
                 if let Some(branch) = branch
-                    && self.sessions.iter().any(|s| s.project == path)
+                    && self.sidebar_index.checkouts.contains(&path)
                 {
                     self.sidebar_branches.insert(path, branch);
                 } else {
                     self.sidebar_branches.remove(&path);
+                }
+                if !self.search.is_empty() {
+                    self.filter_sidebar();
                 }
             }
             Message::Git(path, info) => {
@@ -3486,7 +3414,7 @@ impl App {
                     if right {
                         self.panel_width()
                     } else {
-                        self.catalog.settings.sidebar_width
+                        self.sidebar_width()
                     },
                 ));
             }
@@ -3573,6 +3501,9 @@ impl App {
                     self.catalog.projects.iter_mut().find(|p| p.path == path)
                 {
                     project.display_name = Some(name);
+                    if !self.search.is_empty() {
+                        self.filter_sidebar();
+                    }
                     self.save_catalog();
                     self.modal = None;
                 }
@@ -3591,9 +3522,9 @@ impl App {
                     }
                     self.io_busy = true;
                     self.pending_selection = None;
-                    self.notes.cancel_reads(Some(&path));
+                    self.cancel_note_reads(Some(&path));
                     self.catalog_save_after_delete = Some(false);
-                    self.tasks.push(self.io.barrier_catalog(move |writer| {
+                    self.tasks.push(self.io.run(move || {
                         let deleted = h.remove_project(&path, &catalog);
                         let library_deleted = deleted.is_ok()
                             || deleted
@@ -3612,7 +3543,7 @@ impl App {
                             {
                                 catalog.selected = None;
                             }
-                            writer.save_state(&h.store, catalog)
+                            h.store.save_catalog(&catalog)
                         })()
                         .map_err(|e| {
                             let message = if e.is::<radar_core::agent::DeletionCommitted>() {
@@ -3709,12 +3640,11 @@ impl App {
         self.dictation = None;
         self.imports.retry_on_save = false;
         self.pending_selection = None;
-        self.notes.cancel_reads(None);
+        self.cancel_note_reads(None);
         if self.io_busy
             || !self.sending.is_empty()
             || !self.imports.is_empty()
             || self.notes.image_io_pending()
-            || self.pending_settings.is_some()
         {
             self.close_requested = true;
             return Task::none();
@@ -3730,7 +3660,7 @@ impl App {
         }
         if let Some(h) = &self.harness {
             let h = h.clone();
-            return self.io.barrier_catalog(move |writer| {
+            return self.io.run(move || {
                 h.stop_all();
                 let result = (|| {
                     let rt = tokio::runtime::Handle::current();
@@ -3780,7 +3710,7 @@ impl App {
                         h.edit(&id, |s| draft.save(s))?;
                     }
                     h.store.save_new_draft(&new_draft)?;
-                    writer.save_state(&h.store, catalog)?;
+                    h.store.save_catalog(&catalog)?;
                     h.flush()?;
                     h.browser.shutdown()?;
                     rt.block_on(h.auth.flush())
@@ -3828,13 +3758,19 @@ impl App {
                 subscriptions.push(iced::time::every(ACTIVITY_INTERVAL).map(|_| Message::Tick));
             }
         }
-        let mut checkouts = HashSet::new();
-        for row in mounted_rows {
-            if let SidebarRow::Session(index, _) = row {
-                let path = &self.sessions[*index].project;
-                if checkouts.insert(path) {
-                    subscriptions.push(sidebar::branch_subscription(path, self.focus.clone()));
+        if self.search.is_empty() {
+            let mut checkouts = HashSet::new();
+            for row in mounted_rows {
+                if let SidebarRow::Session(index, _) = row {
+                    let path = &self.sessions[*index].project;
+                    if checkouts.insert(path) {
+                        subscriptions.push(sidebar::branch_subscription(path, self.focus.clone()));
+                    }
                 }
+            }
+        } else {
+            for path in &self.sidebar_index.checkouts {
+                subscriptions.push(sidebar::branch_subscription(path, self.focus.clone()));
             }
         }
         if let Some(current) = self.current()
@@ -4623,6 +4559,8 @@ impl App {
                 row![container(opaque(self.model_selector(session, running))).width(Fill)];
             if self.send_after_import.is_some() {
                 toolbar = toolbar.push(text("Sending after import…").size(12));
+            } else if self.imports.text_paste_pending() {
+                toolbar = toolbar.push(text("Pasting…").size(12));
             }
             if !self.sending_message() && self.send_after_import.is_none() && !importing {
                 let (hint, message) = match self.dictation_target() {

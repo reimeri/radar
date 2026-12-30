@@ -52,7 +52,7 @@ impl Input {
             Self::Key => Some(&app.api_key_draft),
             Self::Context(id) => Some(&app.context_limits[id]),
             Self::Threshold => Some(&app.threshold_text),
-            Self::Model => Some(&app.settings.images.model),
+            Self::Model => Some(&app.image_model),
             Self::Search => app.search_active.then_some(&app.search),
             Self::Find => Some(&app.find.as_ref()?.query),
             Self::Address => Some(&app.browser.location),
@@ -383,14 +383,19 @@ impl App {
         }
     }
 
+    fn editor_selection_ready(&self, field: Field) -> bool {
+        match field {
+            Field::Notes => !self.notes.text_paste_pending(),
+            Field::Draft => match &self.active_questionnaire {
+                Some(id) => self.questionnaires[id].can_edit_text(),
+                None => !self.imports.text_paste_pending(),
+            },
+        }
+    }
+
     pub(super) fn edit_actions(&self, field: Field) -> Items {
         let (content, history) = self.editor_state(field);
-        let selected = content.cursor().selection.is_some()
-            && (field != Field::Draft
-                || self
-                    .active_questionnaire
-                    .as_ref()
-                    .is_none_or(|id| self.questionnaires[id].can_edit_text()));
+        let selected = content.cursor().selection.is_some() && self.editor_selection_ready(field);
         let items = history_actions(
             history.available(Direction::Undo),
             history.available(Direction::Redo),
@@ -683,12 +688,7 @@ impl App {
         let mut clipboard = Task::none();
         let edit = match action {
             Action::Copy | Action::Cut => {
-                if field == Field::Draft
-                    && self
-                        .active_questionnaire
-                        .as_ref()
-                        .is_some_and(|id| !self.questionnaires[id].can_edit_text())
-                {
+                if !self.editor_selection_ready(field) {
                     return Task::none();
                 }
                 let Some(text) = self.editor_state(field).0.selection() else {

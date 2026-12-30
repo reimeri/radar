@@ -15,20 +15,20 @@ impl App {
         let branch = "tile-cache";
         let worktree = workspace.join("worktrees").join(branch);
         let harness = self.harness.as_ref().expect("isolated capture storage");
-        let mut session = Session::new(worktree.clone(), &self.settings);
+        let mut session = Session::new(worktree.clone(), &self.catalog.settings);
         session.title = "Keep map tiles warm".into();
         for (title, minutes_ago) in [
             ("Tune the contour palette", 24),
             ("Label trail junctions", 85),
             ("Import elevation tiles", 180),
         ] {
-            let mut earlier = Session::new(project.clone(), &self.settings);
+            let mut earlier = Session::new(project.clone(), &self.catalog.settings);
             earlier.title = title.into();
             earlier.updated = session.updated - minutes_ago * 60;
             harness.insert(earlier);
         }
 
-        let mut waiting = Session::new(project.clone(), &self.settings);
+        let mut waiting = Session::new(project.clone(), &self.catalog.settings);
         waiting.title = "Choose a distance unit".into();
         waiting.updated = session.updated - 5 * 60;
         smoke::post_fixture_question(
