@@ -483,6 +483,57 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn limit_forecasts_use_the_latest_poll_and_each_windows_own_reset() -> Result<()> {
+        use crate::auth::limits::{AccountLimits, Window};
+        use LimitWindow::{FiveHour, Weekly};
+        let dir = tempfile::tempdir()?;
+        let noon = Local.with_ymd_and_hms(2026, 2, 10, 12, 0, 0).unwrap();
+        let store = Store::open_at(dir.path().into(), noon.to_utc())?;
+        let mut filter = Filter::new(noon.date_naive()..=noon.date_naive());
+        filter.limit_account = Some("a".into());
+        let at = |minutes: i64| noon.timestamp_millis() + minutes * 60_000;
+        let window = |remaining, reset| {
+            Some(Window {
+                remaining,
+                resets_at: Some((at(reset) / 1000) as u64),
+            })
+        };
+        let limits = AccountLimits {
+            five_hour: window(25, 180),
+            weekly: window(75, 4 * 24 * 60),
+            ..Default::default()
+        };
+        store.record_limits("a", at(-3), Some(&limits))?;
+        store.record_limits("a", at(0), Some(&limits))?;
+        let history = store.activity_report(&filter)?.limits;
+        let short = history.forecast(FiveHour, &limits, at(1)).unwrap();
+        assert_eq!(short.exhausted_ms(), Some(at(40)));
+        assert_eq!(short.remaining_at(at(20)), 13);
+        assert_eq!(short.remaining_at(at(40)), 0);
+        assert_eq!(short.remaining_at(at(180)), 0);
+        let week = history.forecast(Weekly, &limits, at(1)).unwrap();
+        assert_eq!(week.remaining_at(at(2 * 24 * 60)), 58);
+        assert_eq!(week.remaining_at(at(4 * 24 * 60)), 42);
+        assert_eq!(week.exhausted_ms(), None);
+        assert!(history.forecast(Weekly, &limits, at(60)).is_none());
+        let reset = AccountLimits {
+            five_hour: window(100, 301),
+            ..limits.clone()
+        };
+        assert!(history.forecast(FiveHour, &reset, at(1)).is_none());
+        assert!(history.forecast(Weekly, &reset, at(1)).is_some());
+
+        store.record_limits("a", at(2), None)?;
+        let history = store.activity_report(&filter)?.limits;
+        assert!(history.forecast(FiveHour, &limits, at(2)).is_none());
+        store.record_limits("a", at(179), Some(&limits))?;
+        let history = store.activity_report(&filter)?.limits;
+        assert!(history.forecast(FiveHour, &limits, at(180)).is_none());
+        assert!(history.forecast(Weekly, &limits, at(180)).is_some());
+        Ok(())
+    }
+
+    #[test]
     fn account_limits_survive_restart_and_distinguish_resets_from_restorations() -> Result<()> {
         use crate::auth::limits::{AccountLimits, Window};
         use LimitEventKind::*;

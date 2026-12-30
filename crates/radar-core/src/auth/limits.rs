@@ -4,6 +4,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+pub(crate) const FIVE_HOUR_SECONDS: u64 = 18_000;
+pub(crate) const WEEKLY_SECONDS: u64 = 604_800;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Window {
     pub remaining: u8,
@@ -52,8 +55,8 @@ impl Usage {
                 .flatten()
             {
                 let slot = match window.limit_window_seconds {
-                    18_000 => &mut limits.five_hour,
-                    604_800 => &mut limits.weekly,
+                    FIVE_HOUR_SECONDS => &mut limits.five_hour,
+                    WEEKLY_SECONDS => &mut limits.weekly,
                     _ => continue,
                 };
                 ensure!(window.used_percent <= 100, "Invalid used percentage");

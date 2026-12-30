@@ -5,7 +5,7 @@ use iced::{
     widget::{canvas, column},
 };
 use radar_core::store::activity::{
-    LimitEvent, LimitEventKind as Kind, LimitHistory, LimitPoint, LimitSeries,
+    LimitEvent, LimitEventKind as Kind, LimitForecast, LimitHistory, LimitPoint, LimitSeries,
 };
 
 fn label(window: LimitWindow) -> &'static str {
@@ -69,15 +69,23 @@ pub(super) fn view<'a>(
     ]
     .width(Fill);
     let hover = app.activity_panel.limit_hover;
+    let now = Local::now().timestamp_millis();
+    let forecast = match &app.account_limits {
+        Some(Ok(live)) if !app.resets.busy() => history.forecast(window, live, now),
+        _ => None,
+    };
     let chart = widget::canvas(Plot {
-        history,
+        start_ms: history.start_ms,
+        end_ms: forecast.map_or(history.end_ms, |f| f.observed_ms),
         series,
+        period: app.activity_panel.period,
         window,
         color,
+        forecast,
         hover,
     })
     .width(Fill)
-    .height(126);
+    .height(146);
     let chart = match hover {
         Some(Hover::Event(index)) => match series.events.get(index) {
             Some(event) => {
@@ -97,16 +105,40 @@ pub(super) fn view<'a>(
             };
             tip(chart, format!("{stamp}\n{}  {remaining}%", label(window)))
         }
-        None => chart.into(),
+        Some(Hover::Forecast { at, remaining }) if forecast.is_some() => tip(
+            chart,
+            format!("{}\n{} {remaining}% (Estimate)", time(at), label(window)),
+        ),
+        _ => chart.into(),
     };
     let mut body = column![
         row![title, controls].align_y(Center),
         chart,
-        charts::axis(
-            app.activity_panel.period,
-            *filter.dates.start(),
-            *filter.dates.end()
-        )
+        forecast.map(|f| {
+            let (summary, reset, ink) = if let Some(at) = f.exhausted_ms() {
+                let summary = if f.remaining == 0 {
+                    "0% remaining".to_owned()
+                } else if at <= now {
+                    "Est. 0% now".to_owned()
+                } else {
+                    let eta = account_limits::countdown(((at - now) as u64).div_ceil(1000));
+                    format!("Est. 0% in {eta}")
+                };
+                (summary, format!("Reset {}", time(f.reset_ms)), c.danger)
+            } else {
+                (
+                    format!("Est. {}% left at reset", f.remaining_at(f.reset_ms)),
+                    time(f.reset_ms),
+                    color,
+                )
+            };
+            row![
+                text(summary).size(12).color(ink).width(Fill),
+                muted(reset).size(11)
+            ]
+            .align_y(Center)
+            .spacing(6)
+        })
     ]
     .spacing(6);
     if !series.events.is_empty() {
@@ -134,10 +166,13 @@ pub(super) fn view<'a>(
 }
 
 struct Plot<'a> {
-    history: &'a LimitHistory,
+    start_ms: i64,
+    end_ms: i64,
     series: &'a LimitSeries,
+    period: u64,
     window: LimitWindow,
     color: Color,
+    forecast: Option<LimitForecast>,
     hover: Option<Hover>,
 }
 
@@ -145,14 +180,17 @@ struct Plot<'a> {
 pub enum Hover {
     Event(usize),
     Reading { from: i64, to: i64, remaining: u8 },
+    Forecast { at: i64, remaining: u8 },
 }
 
-fn time(ms: i64) -> String {
+fn local(ms: i64) -> chrono::DateTime<Local> {
     chrono::DateTime::from_timestamp_millis(ms)
         .unwrap()
         .with_timezone(&Local)
-        .format("%b %-d, %H:%M")
-        .to_string()
+}
+
+fn time(ms: i64) -> String {
+    local(ms).format("%b %-d, %H:%M").to_string()
 }
 
 fn event_tip(event: &LimitEvent, c: &theme::Colors) -> Element<'static, Message> {
@@ -243,6 +281,45 @@ impl canvas::Program<Message> for Plot<'_> {
                 ..Default::default()
             });
         }
+        self.draw_dates(&mut frame, &x, height, c);
+        if let Some(f) = self.forecast {
+            let start = Point::new(x(f.observed_ms), y(f.remaining));
+            let right = x(f.reset_ms);
+            let span = right - start.x;
+            let exhausted = f.exhausted_ms();
+            let ink = if exhausted.is_some() {
+                c.danger
+            } else {
+                self.color
+            };
+            frame.fill_rectangle(
+                Point::new(start.x, 9.),
+                Size::new(span, height),
+                ink.scale_alpha(0.04),
+            );
+            frame.fill_rectangle(
+                Point::new(start.x, 9.),
+                Size::new(1., height),
+                ink.scale_alpha(0.45),
+            );
+            let end_ms = exhausted.unwrap_or(f.reset_ms);
+            let end = Point::new(x(end_ms), y(f.remaining_at(end_ms)));
+            let mut stroke = canvas::Stroke::default().with_width(1.7).with_color(ink);
+            stroke.line_dash.segments = &[5., 3.];
+            let line = canvas::Path::new(|p| {
+                p.move_to(start);
+                p.line_to(end);
+                p.line_to(Point::new(right, end.y));
+            });
+            frame.stroke(&line, stroke);
+            frame.fill(&canvas::Path::circle(start, 3.), self.color);
+            let endpoint = canvas::Path::circle(end, 3.5);
+            frame.fill(&endpoint, c.panel);
+            frame.stroke(
+                &endpoint,
+                canvas::Stroke::default().with_color(ink).with_width(1.7),
+            );
+        }
         if let Some(pos) = position {
             frame.fill_rectangle(Point::new(pos.x, 9.), Size::new(1., height), c.muted);
         }
@@ -261,13 +338,83 @@ impl canvas::Program<Message> for Plot<'_> {
 impl Plot<'_> {
     fn axes(&self, bounds: Rectangle) -> (impl Fn(i64) -> f32, impl Fn(u8) -> f32, Size) {
         let width = (bounds.width - 44.).max(0.);
-        let height = bounds.height - 18.;
-        let x = move |ms| {
-            38. + width * (ms - self.history.start_ms) as f32
-                / (self.history.end_ms - self.history.start_ms) as f32
+        let height = bounds.height - 38.;
+        let (scale, extra) = match self.forecast {
+            Some(f) => {
+                let hover_room = width.min(12.);
+                (
+                    (width - hover_room) / (f.reset_ms - self.start_ms) as f32,
+                    hover_room / (f.reset_ms - f.observed_ms) as f32,
+                )
+            }
+            None => (width / (self.end_ms - self.start_ms) as f32, 0.),
+        };
+        let x = move |ms: i64| {
+            38. + (ms - self.start_ms) as f32 * scale + (ms - self.end_ms).max(0) as f32 * extra
         };
         let y = move |v: u8| 9. + height * (1. - f32::from(v) / 100.);
         (x, y, Size::new(width, height))
+    }
+
+    fn draw_dates(
+        &self,
+        frame: &mut canvas::Frame,
+        x: impl Fn(i64) -> f32,
+        height: f32,
+        c: &theme::Colors,
+    ) {
+        let start = self.start_ms;
+        let end = self.end_ms;
+        let mut tick = |at, content, align_x| {
+            frame.fill_rectangle(Point::new(at, 9. + height), Size::new(1., 4.), c.muted);
+            frame.fill_text(canvas::Text {
+                content,
+                position: Point::new(at, height + 27.),
+                align_x,
+                align_y: iced::alignment::Vertical::Center,
+                size: 11.into(),
+                color: c.muted,
+                ..Default::default()
+            });
+        };
+        let format = if self.period == 365 {
+            "%b %-d, %Y"
+        } else {
+            "%b %-d"
+        };
+        tick(
+            x(start),
+            local(start).format(format).to_string(),
+            text::Alignment::Center,
+        );
+        let spacing = if self.forecast.is_some() {
+            62.
+        } else if self.period == 365 {
+            94.
+        } else {
+            66.
+        };
+        let steps = (((x(end) - x(start)) / spacing) as i64).clamp(1, self.period as i64 - 1);
+        for i in 1..steps {
+            let ms = start + (end - start) * i / steps;
+            tick(
+                x(ms),
+                local(ms).format("%b %-d").to_string(),
+                text::Alignment::Center,
+            );
+        }
+        if let Some(f) = self.forecast {
+            tick(x(end), "Now".into(), text::Alignment::Center);
+            if x(f.reset_ms) - x(end) >= 50. {
+                tick(x(f.reset_ms), "Reset".into(), text::Alignment::Right);
+            }
+        } else {
+            tick(
+                x(end),
+                local(end - 1).format(format).to_string(),
+                text::Alignment::Right,
+            );
+        }
     }
 
     fn marker_position(
@@ -350,6 +497,24 @@ impl Plot<'_> {
 
     fn selection(&self, bounds: Rectangle, cursor: Point) -> Option<(Point, Hover)> {
         let (x, y, _) = self.axes(bounds);
+        if cursor.y > y(0) + 9. {
+            return None;
+        }
+        if let Some(f) = self.forecast
+            && cursor.x > x(f.observed_ms)
+        {
+            let start = x(f.observed_ms);
+            let right = x(f.reset_ms);
+            let px = cursor.x.min(right);
+            let fraction = (px - start) / (right - start);
+            let at = f.observed_ms
+                + ((f.reset_ms - f.observed_ms) as f64 * f64::from(fraction)).round() as i64;
+            let remaining = f.remaining_at(at);
+            return Some((
+                Point::new(px, y(remaining)),
+                Hover::Forecast { at, remaining },
+            ));
+        }
         let mut closest = None;
         let mut distance = 9.;
         for (index, event) in self.series.events.iter().enumerate() {
@@ -437,5 +602,38 @@ fn draw_marker(frame: &mut canvas::Frame, kind: Kind, pos: Point, height: f32, c
                 canvas::Stroke::default().with_color(color).with_width(1.5),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_tracks_the_forecast_through_exhaustion() {
+        let day = 86_400_000;
+        let plot = Plot {
+            start_ms: 0,
+            end_ms: 6 * day,
+            series: &LimitSeries::default(),
+            period: 7,
+            window: Weekly,
+            color: Color::WHITE,
+            forecast: Some(LimitForecast {
+                observed_ms: 6 * day,
+                remaining: 75,
+                reset_ms: 12 * day,
+                elapsed_ms: day,
+            }),
+            hover: None,
+        };
+        let bounds = Rectangle::with_size(Size::new(600., 146.));
+        let hover = |x| plot.selection(bounds, Point::new(x, 60.)).unwrap().1;
+        assert!(
+            matches!(hover(360.), Hover::Forecast { at, remaining: 1..=74 } if (6 * day..9 * day).contains(&at))
+        );
+        assert!(
+            matches!(hover(540.), Hover::Forecast { at, remaining: 0 } if (9 * day..12 * day).contains(&at))
+        );
     }
 }

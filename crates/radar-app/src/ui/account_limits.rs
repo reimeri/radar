@@ -203,12 +203,18 @@ fn reset_label(window: Window, now: u64) -> String {
     let Some(at) = window.resets_at else {
         return "Reset time not reported".into();
     };
-    let mins = at.saturating_sub(now).div_ceil(60);
+    if at <= now {
+        return "Reset due · awaiting update".into();
+    }
+    format!("Resets in {}", countdown(at - now))
+}
+
+pub(super) fn countdown(seconds: u64) -> String {
+    let mins = seconds.div_ceil(60);
     match mins {
-        0 => "Reset due · awaiting update".into(),
-        1..60 => format!("Resets in {mins}m"),
-        60..1440 => format!("Resets in {}h {}m", mins / 60, mins % 60),
-        _ => format!("Resets in {}d {}h", mins / 1440, mins % 1440 / 60),
+        0..60 => format!("{mins}m"),
+        60..1440 => format!("{}h {}m", mins / 60, mins % 60),
+        _ => format!("{}d {}h", mins / 1440, mins % 1440 / 60),
     }
 }
 

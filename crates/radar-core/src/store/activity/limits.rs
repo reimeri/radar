@@ -1,5 +1,5 @@
 use super::Store;
-use crate::auth::limits::{AccountLimits, Window};
+use crate::auth::limits::{AccountLimits, FIVE_HOUR_SECONDS, WEEKLY_SECONDS, Window};
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
@@ -60,6 +60,69 @@ pub struct LimitHistory {
     pub end_ms: i64,
     pub five_hour: LimitSeries,
     pub weekly: LimitSeries,
+    latest: Option<(i64, AccountLimits)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LimitForecast {
+    pub observed_ms: i64,
+    pub remaining: u8,
+    pub reset_ms: i64,
+    pub elapsed_ms: i64,
+}
+
+impl LimitForecast {
+    pub fn remaining_at(self, at_ms: i64) -> u8 {
+        let remaining = i64::from(self.remaining);
+        let left = remaining * self.elapsed_ms - (100 - remaining) * (at_ms - self.observed_ms);
+        if left <= 0 {
+            0
+        } else {
+            ((left + self.elapsed_ms / 2) / self.elapsed_ms).max(1) as u8
+        }
+    }
+
+    pub fn exhausted_ms(self) -> Option<i64> {
+        if self.remaining_at(self.reset_ms) > 0 {
+            return None;
+        }
+        let remaining = u64::from(self.remaining);
+        let until_empty = (remaining * self.elapsed_ms as u64).div_ceil(100 - remaining);
+        Some(self.observed_ms + until_empty as i64)
+    }
+}
+
+impl LimitHistory {
+    pub fn forecast(
+        &self,
+        window: LimitWindow,
+        live: &AccountLimits,
+        now_ms: i64,
+    ) -> Option<LimitForecast> {
+        let (observed_ms, limits) = self.latest.as_ref()?;
+        let observed_ms = *observed_ms;
+        let reading = window.get(limits)?;
+        if window.get(live) != Some(reading) || !(0..=POLL_GAP_MS).contains(&(now_ms - observed_ms))
+        {
+            return None;
+        }
+        let reset_ms = i64::try_from(reading.resets_at?.checked_mul(1000)?).ok()?;
+        let seconds = match window {
+            LimitWindow::FiveHour => FIVE_HOUR_SECONDS,
+            LimitWindow::Weekly => WEEKLY_SECONDS,
+        };
+        let duration_ms = seconds as i64 * 1000;
+        let elapsed_ms = duration_ms - (reset_ms - observed_ms);
+        if reset_ms <= now_ms || elapsed_ms <= 0 {
+            return None;
+        }
+        Some(LimitForecast {
+            observed_ms,
+            remaining: reading.remaining,
+            reset_ms,
+            elapsed_ms,
+        })
+    }
 }
 
 impl Store {
@@ -206,6 +269,12 @@ pub(super) fn read(
         }
         last_seen = Some(until);
         previous = Some(current);
+    }
+    if let Some(at) = last_seen
+        && (start_ms..end_ms).contains(&at)
+        && actions.last().is_none_or(|reset| reset.at <= at)
+    {
+        history.latest = previous.map(|limits| (at, limits));
     }
     for reset in actions {
         if reset.at >= start_ms && reset.windows.is_empty() {

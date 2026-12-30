@@ -20,7 +20,7 @@ filters. Project, model and agent filters carry across the three tabs.
   the same dates, regardless of project, model or agent filters. Switch
   between 5-hour and weekly limits when both are available. Hover over the
   plot for readings or over markers for resets, exhaustion, restorations
-  and plan changes.
+  and plan changes. Widen the panel to see more dates along the time axis.
 - **Calendar** starts with the month's hourly prompt distribution and top
   sessions ranked by the selected metric. Select a day to see its hours and
   sessions, then select it again to return to the whole month. Use the month
@@ -41,6 +41,17 @@ or separated by a failed poll or missing limit window. Radar
 infers automatic resets from the reported deadline and later readings.
 It marks resets made in Radar separately, including likely resets when
 confirmation was interrupted. Other increases appear as restorations.
+
+The shaded area covers **Now** to the next reset. Its width reflects the
+time left, with a little extra space to keep short forecasts hoverable.
+Follow the dashed line to see how much you’re projected to have left at
+any point. The open circle marks the estimate just before reset or, if
+you’ll run out sooner, when you’ll reach 0%. In that case the chart also
+shows a countdown.
+
+The forecast uses your average usage since the current limit window
+started. Changing the history range doesn’t affect it. Radar needs a
+recent reading and a known upcoming reset to show a forecast.
 
 ## Reading and searching
 
